@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="スイカゲーム">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#f3dfb8">
+<title>スイカゲーム</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css?v=3">
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="scorebox">
+      <div class="label">SCORE</div>
+      <div id="score">0</div>
+      <div class="best">BEST <span id="best">0</span></div>
+    </div>
+    <div class="nextbox">
+      <div class="label">NEXT</div>
+      <canvas id="next" width="120" height="120"></canvas>
+    </div>
+    <div class="btns">
+      <button id="btnSe" class="tgl on" type="button" aria-label="効果音"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 9.5h3.3l4.5-4v13l-4.5-4H4.2a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" fill="currentColor"/><path d="M15 9.2a4.2 4.2 0 0 1 0 5.6M17.6 6.8a7.6 7.6 0 0 1 0 10.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <button id="btnBgm" class="tgl on" type="button" aria-label="BGM"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 17.2V6.6l9-1.8v10.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="17.2" r="2.6" fill="currentColor"/><circle cx="16" cy="15.4" r="2.6" fill="currentColor"/></svg></button>
+    </div>
+  </header>
+  <main id="stage"><canvas id="game"></canvas></main>
+  <footer id="ringbox">
+    <div class="label">シンカ<br>の輪</div>
+    <canvas id="ring"></canvas>
+  </footer>
+
+  <div id="startOverlay" class="overlay show">
+    <div class="card">
+      <h1><span>スイカ</span>ゲーム</h1>
+      <p>指で左右になぞって位置を決め、<br>離すとフルーツが落ちるよ！</p>
+      <button id="btnStart" class="bigbtn">はじめる</button>
+    </div>
+  </div>
+  <div id="overOverlay" class="overlay">
+    <div class="card">
+      <h2>ゲームオーバー</h2>
+      <div class="final">SCORE <b id="finalScore">0</b></div>
+      <div class="final small">BEST <b id="finalBest">0</b></div>
+      <div id="newRecord">🎉 ハイスコア更新！</div>
+      <button id="btnRetry" class="bigbtn">もう一度あそぶ</button>
+    </div>
+  </div>
+</div>
+<script src="lib/matter.min.js"></script>
+<script src="game.js?v=3"></script>
+</body>
+</html>
