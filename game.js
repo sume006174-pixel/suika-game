@@ -22,7 +22,7 @@ const WALL = 12, IN_L = 12, IN_R = 412, VIEW_W = 424;
 const BOX_TOP = 130, DEAD_Y = 150, FLOOR = 660, VIEW_H = 672;
 const CLOUD_Y = 26;
 const COOLDOWN = 450, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
-const CHERRY_HOLD_MS = 10000;
+const CHERRY_HOLD_MS = 5000;
 const RANK_KEY = 'suika_ranking_v1';
 const STEP = 1000 / 60;
 
@@ -387,6 +387,7 @@ function drawNext() {
   const r = FRUITS[nextLvl].r, s = 34 / Math.max(r, 20);
   g.save(); g.translate(60, 66); g.scale(s, s); drawFruit(g, nextLvl, r); g.restore();
 }
+let ringSuika = { x: 0, y: 0, r: 18 };
 function drawRing() {
   const c = $('ring'), w = Math.floor(c.clientWidth), h = Math.floor(c.clientHeight);
   if (w < 24 || h < 16) return;
@@ -398,14 +399,21 @@ function drawRing() {
   const sizes = FRUITS.map((_, i) => 6 + i * 1.15);
   const total = sizes.reduce((a, b) => a + b * 2, 0), gap = Math.max(1, (w - total) / 12);
   g.save();
-  g.strokeStyle = 'rgba(200,146,90,.5)'; g.lineWidth = 2; g.setLineDash([3, 3]);
+  g.strokeStyle = cherryMode ? 'rgba(224,99,119,.6)' : 'rgba(200,146,90,.5)';
+  g.lineWidth = 2; g.setLineDash([3, 3]);
   g.beginPath(); g.ellipse(w / 2, h / 2, Math.max(2, w / 2 - 4), Math.max(2, h / 2 - 4), 0, 0, TAU); g.stroke();
   g.restore();
   let x = gap;
   sizes.forEach((r, i) => {
     x += r;
-    g.save(); g.translate(x, h / 2 + 2);
-    if (curLvl != null && i === curLvl + 1) { g.fillStyle = 'rgba(255,220,120,.8)'; circ(g, 0, 0, r + 3); }
+    const cy = h / 2 + 2;
+    if (i === FRUITS.length - 1) ringSuika = { x, y: cy, r };
+    g.save(); g.translate(x, cy);
+    if (cherryMode && (i === 0 || i === FRUITS.length - 1)) {
+      g.fillStyle = 'rgba(255,150,175,.65)'; circ(g, 0, 0, r + 3.2);
+    } else if (curLvl != null && i === curLvl + 1) {
+      g.fillStyle = 'rgba(255,220,120,.8)'; circ(g, 0, 0, r + 3);
+    }
     const sc = r / FRUITS[i].r;
     g.scale(sc, sc); drawFruit(g, i, FRUITS[i].r); g.restore();
     x += r + gap;
@@ -456,13 +464,13 @@ let score = 0;
 let best = Math.max(+(localStorage.getItem('suika_best') || 0), initialTop ? initialTop.score : 0);
 let startBest = best;
 let cooldownUntil = 0, aimX = VIEW_W / 2, aiming = false;
-let running = false, over = false, rankOpen = false, overTimer = 0, danger = false;
+let running = false, over = false, rankOpen = false, giveupOpen = false, overTimer = 0, danger = false;
 let mergeQueue = [], particles = [], rings = [], popups = [];
 let physicsNow = performance.now();
 
-// 隠し裏技「オールさくらんぼモード」状態
+// 隠し裏技「オールさくらんぼモード」状態（シンカの輪の一番右のスイカ5秒長押し）
 let cherryMode = false;
-let cloudHolding = false, cloudHoldStart = 0, cloudTriggered = false, cloudPointerId = null;
+let suikaHolding = false, suikaHoldStart = 0, suikaTriggered = false, suikaPointerId = null;
 
 const randLvl = () => (cherryMode ? 0 : Math.floor(Math.random() * 5));
 
@@ -477,26 +485,33 @@ function setCherryMode(on) {
   if (cherryMode) {
     nextLvl = 0;
     drawNext();
+    drawRing();
     showToast('🍒 裏技発動！さくらんぼモード');
     Audio.secret(true);
     burst(getCloudX(), CLOUD_Y + 4, 0, false);
   } else {
+    drawRing();
     showToast('☁️ さくらんぼモード解除');
     Audio.secret(false);
   }
+}
+
+function syncGiveupBtn() {
+  const btn = $('btnGiveup');
+  if (btn) btn.disabled = !(running && !over);
 }
 
 function reset() {
   Composite.allBodies(world).filter(b => b.label === 'fruit').forEach(b => Composite.remove(world, b));
   particles = []; rings = []; popups = []; mergeQueue = [];
   cherryMode = false;
-  cloudHolding = false; cloudHoldStart = 0; cloudTriggered = false; cloudPointerId = null;
+  suikaHolding = false; suikaHoldStart = 0; suikaTriggered = false; suikaPointerId = null;
   aiming = false;
   lastRankEntryId = null;
   hideToast();
   setScore(0); over = false; overTimer = 0; danger = false;
   curLvl = randLvl(); nextLvl = randLvl(); cooldownUntil = 0; startBest = best;
-  drawNext(); drawRing();
+  drawNext(); drawRing(); syncGiveupBtn();
 }
 
 // 衝突コールバックではキュー登録のみ行い、物理ステップ完了後(afterUpdate)でボディ操作を行う
@@ -603,95 +618,96 @@ function star(g, x, y, s, rot) {
   g.closePath(); g.fill(); g.restore();
 }
 
-// ===== 入力（通常落下 & 雲10秒長押し裏技） =====
-function toWorld(cx, cy) {
+// ===== 入力（通常落下 & シンカの輪スイカ5秒長押し裏技） =====
+function toWorldX(cx) {
   const r = canvas.getBoundingClientRect();
-  return {
-    x: (cx - r.left - offX) / scale,
-    y: (cy - r.top - offY) / scale,
-  };
+  return (cx - r.left - offX) / scale;
 }
 function getCloudX() {
   return aimX - (curLvl != null ? FRUITS[curLvl].r * .2 : 0);
 }
-function isPointOnCloud(wx, wy, margin = 0) {
-  const cx = getCloudX();
-  return Math.abs(wx - cx) <= 44 + margin && wy >= -14 - margin && wy <= 54 + margin;
+function isPointOnRingSuika(cx, cy, margin = 0) {
+  const c = $('ring');
+  if (!c) return false;
+  const rect = c.getBoundingClientRect();
+  const px = cx - rect.left, py = cy - rect.top;
+  return Math.hypot(px - ringSuika.x, py - ringSuika.y) <= ringSuika.r + 9 + margin;
 }
 function clampAim() {
   const r = curLvl != null ? FRUITS[curLvl].r : 15;
   aimX = Math.max(IN_L + r + 1, Math.min(IN_R - r - 1, aimX));
 }
-function cancelCloudHold() {
-  cloudHolding = false;
-  cloudHoldStart = 0;
-  cloudTriggered = false;
-  cloudPointerId = null;
+function cancelSuikaHold() {
+  suikaHolding = false;
+  suikaHoldStart = 0;
+  suikaTriggered = false;
+  suikaPointerId = null;
 }
 
-stage.addEventListener('pointerdown', e => {
-  if (!running || over || rankOpen) return;
+$('ringbox').addEventListener('pointerdown', e => {
+  if (!running || over || rankOpen || giveupOpen) return;
   Audio.unlock();
-  const pt = toWorld(e.clientX, e.clientY);
-  if (isPointOnCloud(pt.x, pt.y, 0)) {
-    // 雲タッチ開始：誤落下させず10秒カウント開始
-    cloudHolding = true;
-    cloudPointerId = e.pointerId;
-    cloudHoldStart = performance.now();
-    cloudTriggered = false;
+  if (isPointOnRingSuika(e.clientX, e.clientY, 0)) {
+    // シンカの輪の一番右のスイカ長押し開始（誤落下防止）
+    suikaHolding = true;
+    suikaPointerId = e.pointerId;
+    suikaHoldStart = performance.now();
+    suikaTriggered = false;
     aiming = false;
-    return;
+    e.stopPropagation();
   }
-  cancelCloudHold();
+});
+
+stage.addEventListener('pointerdown', e => {
+  if (!running || over || rankOpen || giveupOpen) return;
+  if (suikaPointerId !== null) return;
+  Audio.unlock();
   aiming = true;
-  aimX = pt.x;
+  aimX = toWorldX(e.clientX);
   clampAim();
 });
 
 window.addEventListener('pointermove', e => {
-  if (!running || over || rankOpen) return;
-  if (cloudPointerId !== null && e.pointerId === cloudPointerId) {
-    if (cloudHolding) {
-      const pt = toWorld(e.clientX, e.clientY);
-      // 指が雲から外れたら10秒カウントをリセット（誤落下防止のためpointerupまでdropしない）
-      if (!isPointOnCloud(pt.x, pt.y, 8)) {
-        cloudHolding = false;
-        cloudHoldStart = 0;
-      }
+  if (!running || over || rankOpen || giveupOpen) return;
+  if (suikaPointerId !== null && e.pointerId === suikaPointerId) {
+    if (suikaHolding && !isPointOnRingSuika(e.clientX, e.clientY, 12)) {
+      // 5秒未満でスイカから指が外れたらカウントをリセット
+      suikaHolding = false;
+      suikaHoldStart = 0;
     }
     return;
   }
-  if (aiming || (e.pointerType === 'mouse' && cloudPointerId === null)) {
-    aimX = toWorld(e.clientX, e.clientY).x;
+  if (aiming || (e.pointerType === 'mouse' && suikaPointerId === null)) {
+    aimX = toWorldX(e.clientX);
     clampAim();
   }
 });
 
 window.addEventListener('pointerup', e => {
-  if (cloudPointerId !== null && e.pointerId === cloudPointerId) {
-    cancelCloudHold();
-    return; // 雲タッチ解除時はフルーツを落とさない
+  if (suikaPointerId !== null && e.pointerId === suikaPointerId) {
+    cancelSuikaHold();
+    return; // スイカ長押し解除時はフルーツを落とさない
   }
   if (aiming) { aiming = false; drop(); }
 });
 
 window.addEventListener('pointercancel', e => {
-  if (cloudPointerId !== null && e.pointerId === cloudPointerId) {
-    cancelCloudHold();
+  if (suikaPointerId !== null && e.pointerId === suikaPointerId) {
+    cancelSuikaHold();
     return;
   }
   aiming = false;
 });
 
-window.addEventListener('blur', () => { cancelCloudHold(); aiming = false; });
+window.addEventListener('blur', () => { cancelSuikaHold(); aiming = false; });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { cancelCloudHold(); aiming = false; }
+  if (document.hidden) { cancelSuikaHold(); aiming = false; }
 });
 window.addEventListener('contextmenu', e => e.preventDefault());
 
 function drop() {
   const now = performance.now();
-  if (!running || over || rankOpen || curLvl == null || now < cooldownUntil) return;
+  if (!running || over || rankOpen || giveupOpen || suikaPointerId !== null || curLvl == null || now < cooldownUntil) return;
   clampAim();
   makeFruit(curLvl, aimX, CLOUD_Y + 22 + FRUITS[curLvl].r, now, true, -1);
   Audio.drop();
@@ -752,7 +768,7 @@ function renderRanking() {
 
 function openRanking() {
   Audio.unlock();
-  cancelCloudHold();
+  cancelSuikaHold();
   aiming = false;
   renderRanking();
   rankOpen = true;
@@ -761,6 +777,20 @@ function openRanking() {
 function closeRanking() {
   rankOpen = false;
   $('rankOverlay').classList.remove('show');
+  last = performance.now();
+}
+
+function openGiveup() {
+  if (!running || over) return;
+  Audio.unlock();
+  cancelSuikaHold();
+  aiming = false;
+  giveupOpen = true;
+  $('giveupOverlay').classList.add('show');
+}
+function closeGiveup() {
+  giveupOpen = false;
+  $('giveupOverlay').classList.remove('show');
   last = performance.now();
 }
 
@@ -775,14 +805,20 @@ $('btnOverRank').onclick = openRanking;
 $('btnRankClose').onclick = closeRanking;
 $('rankOverlay').addEventListener('click', e => { if (e.target === $('rankOverlay')) closeRanking(); });
 
-$('btnStart').onclick = () => { Audio.unlock(); $('startOverlay').classList.remove('show'); reset(); running = true; };
-$('btnRetry').onclick = () => { Audio.unlock(); closeRanking(); $('overOverlay').classList.remove('show'); reset(); running = true; };
+$('btnGiveup').onclick = openGiveup;
+$('btnGiveupCancel').onclick = closeGiveup;
+$('btnGiveupOk').onclick = () => { closeGiveup(); gameOver(true); };
+$('giveupOverlay').addEventListener('click', e => { if (e.target === $('giveupOverlay')) closeGiveup(); });
 
-function gameOver() {
+$('btnStart').onclick = () => { Audio.unlock(); $('startOverlay').classList.remove('show'); running = true; reset(); };
+$('btnRetry').onclick = () => { Audio.unlock(); closeRanking(); closeGiveup(); $('overOverlay').classList.remove('show'); running = true; reset(); };
+
+function gameOver(immediate = false) {
   if (over) return;
   over = true;
-  cancelCloudHold();
+  cancelSuikaHold();
   aiming = false;
+  syncGiveupBtn();
   Audio.over();
   const rank = saveRankingScore(score);
   $('finalScore').textContent = score.toLocaleString('ja-JP');
@@ -796,7 +832,8 @@ function gameOver() {
     rankEl.textContent = '';
     rankEl.classList.remove('show');
   }
-  setTimeout(() => $('overOverlay').classList.add('show'), 900);
+  if (immediate) $('overOverlay').classList.add('show');
+  else setTimeout(() => $('overOverlay').classList.add('show'), 900);
 }
 
 // ===== 描画 =====
@@ -827,11 +864,6 @@ function drawFrame() {
 function drawCloud(x, y, t) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   y += Math.sin(t / 400) * 2;
-  // 長押し中は後半にほんのりプルプル震える演出
-  if (cloudHolding && !cloudTriggered && cloudHoldStart > 0) {
-    const prog = Math.min(1, Math.max(0, (performance.now() - cloudHoldStart) / CHERRY_HOLD_MS));
-    if (prog > 0.25) x += Math.sin(t / 32) * 1.4 * prog;
-  }
   ctx.save();
   ctx.save();
   if (cherryMode) {
@@ -982,10 +1014,10 @@ function loop(now) {
   if (!Number.isFinite(now)) now = performance.now();
   const dt = Math.max(0, Math.min(50, now - last));
   last = now;
-  if (running && !over && !rankOpen) {
-    // 雲10秒長押し判定（performance.nowで統一計測）
-    if (cloudHolding && !cloudTriggered && cloudHoldStart > 0 && performance.now() - cloudHoldStart >= CHERRY_HOLD_MS) {
-      cloudTriggered = true;
+  if (running && !over && !rankOpen && !giveupOpen) {
+    // シンカの輪の一番右のスイカ5秒長押し判定
+    if (suikaHolding && !suikaTriggered && suikaHoldStart > 0 && performance.now() - suikaHoldStart >= CHERRY_HOLD_MS) {
+      suikaTriggered = true;
       setCherryMode(!cherryMode);
     }
     acc = Math.min(acc + dt, STEP * 4);
@@ -1003,10 +1035,10 @@ function loop(now) {
     }
     danger = isOver;
     overTimer = isOver ? overTimer + dt : 0;
-    if (overTimer > OVER_LIMIT) gameOver();
+    if (overTimer > OVER_LIMIT) gameOver(false);
   }
   if (curLvl !== prevCur) { prevCur = curLvl; drawRing(); }
-  render(now, rankOpen ? 0 : dt);
+  render(now, (rankOpen || giveupOpen) ? 0 : dt);
   frameCount++;
 }
 
@@ -1022,6 +1054,7 @@ if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
 if (window.ResizeObserver) new ResizeObserver(() => resize()).observe(stage);
 $('best').textContent = best;
 nextLvl = randLvl();
+syncGiveupBtn();
 resize();
 requestAnimationFrame(safeLoop);
 
@@ -1033,17 +1066,14 @@ window.__suika = {
   get score() { return score; },
   get over() { return over; },
   get cherryMode() { return cherryMode; },
-  get cloudHolding() { return cloudHolding; },
+  get suikaHolding() { return suikaHolding; },
   get nextLvl() { return nextLvl; },
   get curLvl() { return curLvl; },
   get frames() { return frameCount; },
   get particles() { return particles.length; },
-  getCloudScreenPos() {
-    const r = canvas.getBoundingClientRect();
-    return {
-      x: r.left + offX + getCloudX() * scale,
-      y: r.top + offY + CLOUD_Y * scale,
-    };
+  getRingSuikaScreenPos() {
+    const r = $('ring').getBoundingClientRect();
+    return { x: r.left + ringSuika.x, y: r.top + ringSuika.y };
   },
   ctx, canvas,
 };

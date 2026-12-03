@@ -1,9 +1,9 @@
-const CACHE_NAME = 'suika-v4';
+const CACHE_NAME = 'suika-v5';
 const FILES = [
   './',
   './index.html',
-  './style.css?v=4',
-  './game.js?v=4',
+  './style.css?v=5',
+  './game.js?v=5',
   './lib/matter.min.js',
   './manifest.json',
   './icons/icon-192.png',

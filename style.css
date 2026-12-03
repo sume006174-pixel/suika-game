@@ -28,23 +28,27 @@ html, body {
   box-shadow: 0 3px 0 #a8743f, inset 0 2px 0 #fff;
 }
 .scorebox {
-  flex: 1; min-width: 0; padding: 4px 8px 4px 12px;
-  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 6px;
+  flex: 1; min-width: 0; padding: 4px 7px 4px 11px;
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 5px;
 }
 .score-main { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
-#score { font-size: 32px; font-weight: 900; line-height: 1; color: #e2682a; text-shadow: 0 2px 0 #fff; }
+#score { font-size: 30px; font-weight: 900; line-height: 1; color: #e2682a; text-shadow: 0 2px 0 #fff; }
 .best { font-size: 12px; font-weight: 800; color: #a0683a; margin-top: 2px; }
+.hud-actions { display: flex; align-items: center; gap: 5px; flex: none; }
 .rankbtn {
-  width: 46px; height: 54px; flex: none;
-  border-radius: 12px; border: 2px solid #c8925a; background: #fff3dc;
+  width: 44px; height: 52px; flex: none;
+  border-radius: 11px; border: 2px solid #c8925a; background: #fff3dc;
   box-shadow: 0 2px 0 #b88048, inset 0 1px 0 #fff;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   padding: 0; margin: 0; color: #8c5222; cursor: pointer;
   -webkit-appearance: none; appearance: none; touch-action: manipulation;
 }
-.rankbtn:active { transform: translateY(2px); box-shadow: 0 0 0 #b88048; }
-.rankbtn .trophy { font-size: 20px; line-height: 1; display: block; }
-.rankbtn .rlabel { font-size: 9px; font-weight: 900; letter-spacing: .02em; color: #a0683a; line-height: 1; }
+.rankbtn.giveupbtn { width: 46px; }
+.rankbtn:disabled { opacity: .4; cursor: default; box-shadow: none; transform: none; }
+.rankbtn:not(:disabled):active { transform: translateY(2px); box-shadow: 0 0 0 #b88048; }
+.rankbtn .trophy { font-size: 19px; line-height: 1; display: block; }
+.rankbtn .flag-ico { width: 18px; height: 18px; display: block; color: #9c5a25; pointer-events: none; }
+.rankbtn .rlabel { font-size: 8.5px; font-weight: 900; letter-spacing: -.02em; color: #a0683a; line-height: 1; white-space: nowrap; }
 
 .nextbox { width: 76px; display: flex; flex-direction: column; align-items: center; padding-top: 3px; flex: none; }
 #next { width: 50px; height: 50px; }
@@ -89,7 +93,17 @@ html, body {
   background: rgba(90,50,20,.38); opacity: 0; pointer-events: none; transition: opacity .25s; z-index: 10;
 }
 .overlay.show { opacity: 1; pointer-events: auto; }
-#rankOverlay { z-index: 20; }
+#rankOverlay, #giveupOverlay { z-index: 20; }
+.confirm-card p { margin-bottom: 14px; }
+.confirm-note { font-size: 11.5px; color: #9c6b3e; font-weight: 700; }
+.confirm-actions { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+.confirm-actions .subbtn { flex: 1; padding: 11px 10px; font-size: 15px; }
+.confirm-actions .bigbtn { flex: 1; margin-top: 0; padding: 11px 10px; font-size: 16px; }
+.bigbtn.dangerbtn {
+  background: linear-gradient(#f26b52, #d9432b);
+  box-shadow: 0 4px 0 #9e2916;
+}
+.bigbtn.dangerbtn:active { transform: translateY(2px); box-shadow: 0 2px 0 #9e2916; }
 .card {
   background: #fff8ea; border: 4px solid #c8925a; border-radius: 24px; padding: 22px 24px; text-align: center;
   box-shadow: 0 6px 0 #a8743f, 0 12px 30px rgba(0,0,0,.25); min-width: 268px; max-width: 348px; width: 100%;
