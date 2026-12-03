@@ -29,6 +29,10 @@ const BOX_TOP = 130, DEAD_Y = 150, FLOOR = 660, VIEW_H = 672;
 const CLOUD_Y = 26;
 const COOLDOWN = 450, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
 const CHERRY_HOLD_MS = 5000;
+const SHAKE_HOLD_MS = 5000;
+const SHAKE_DURATION = 3000;
+const SHAKE_SAFE_MS = 5000; // シェイク3秒 + 終了後2秒の計5秒間はゲームオーバー判定停止
+const PEACH_IDX = 7; // 8番目のフルーツ（桃）
 const RANK_KEY = 'suika_ranking_v1';
 const NICK_KEY = 'suika_nickname';
 const STEP = 1000 / 60;
@@ -266,6 +270,31 @@ const Audio = {
       const t = this.ctx.currentTime;
       const notes = on ? [523, 659, 784, 1047] : [784, 659, 523];
       notes.forEach((f, i) => this.tone(f, t + i * .07, .25, 'triangle', .16));
+    } catch (_) {}
+  },
+  denied() {
+    try {
+      if (!this.ctx || !this.seOn) return;
+      const t = this.ctx.currentTime;
+      this.tone(240, t, .11, 'triangle', .14, 200);
+      this.tone(190, t + .12, .14, 'triangle', .14, 160);
+    } catch (_) {}
+  },
+  godShake() {
+    try {
+      if (!this.ctx || !this.seOn) return;
+      const t = this.ctx.currentTime;
+      // 華やかなファンファーレ＋3秒間のリズミカルなシェイク効果音
+      [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5, 1568.0].forEach((f, i) => {
+        this.tone(f, t + i * 0.055, 0.36, 'triangle', 0.18);
+      });
+      for (let i = 0; i < 18; i++) {
+        const st = t + 0.15 + i * 0.15;
+        const f1 = i % 2 === 0 ? 190 : 250;
+        const f2 = i % 2 === 0 ? 340 : 160;
+        this.tone(f1, st, 0.11, 'sine', 0.16, f2);
+        if (i % 3 === 0) this.tone(880 + (i % 4) * 140, st + 0.03, 0.14, 'triangle', 0.08);
+      }
     } catch (_) {}
   },
   over() {
@@ -514,6 +543,7 @@ function drawNext() {
   g.save(); g.translate(60, 66); g.scale(s, s); drawFruit(g, nextLvl, r); g.restore();
 }
 let ringSuika = { x: 0, y: 0, r: 18 };
+let ringPeach = { x: 0, y: 0, r: 14 };
 function drawRing() {
   const c = $('ring'), w = Math.floor(c.clientWidth), h = Math.floor(c.clientHeight);
   if (w < 24 || h < 16) return;
@@ -533,9 +563,12 @@ function drawRing() {
   sizes.forEach((r, i) => {
     x += r;
     const cy = h / 2 + 2;
+    if (i === PEACH_IDX) ringPeach = { x, y: cy, r };
     if (i === FRUITS.length - 1) ringSuika = { x, y: cy, r };
     g.save(); g.translate(x, cy);
-    if (cherryMode && (i === 0 || i === FRUITS.length - 1)) {
+    if (shakeRemaining > 0 && i === PEACH_IDX) {
+      g.fillStyle = 'rgba(255,195,90,.85)'; circ(g, 0, 0, r + 3.6);
+    } else if (cherryMode && (i === 0 || i === FRUITS.length - 1)) {
       g.fillStyle = 'rgba(255,150,175,.65)'; circ(g, 0, 0, r + 3.2);
     } else if (curLvl != null && i === curLvl + 1) {
       g.fillStyle = 'rgba(255,220,120,.8)'; circ(g, 0, 0, r + 3);
@@ -594,9 +627,16 @@ let running = false, over = false, rankOpen = false, giveupOpen = false, overTim
 let mergeQueue = [], particles = [], rings = [], popups = [];
 let physicsNow = performance.now();
 
-// 隠し裏技「オールさくらんぼモード」状態（シンカの輪の一番右のスイカ5秒長押し）
+// 隠し裏技1「オールさくらんぼモード」＆ 隠し裏技2「神シェイク」状態
 let cherryMode = false;
-let suikaHolding = false, suikaHoldStart = 0, suikaTriggered = false, suikaPointerId = null;
+let godShakeUsed = false;
+let shakeRemaining = 0;     // 残りシェイク時間（ms）
+let shakeSafeRemaining = 0; // 残りゲームオーバー無効時間（ms）
+let shakeLidBody = null;    // シェイク中の一時的な箱上端のフタ
+let shakeBannerTimer = null;
+
+// シンカの輪の長押し状態（スイカ or 桃）
+let ringHold = { type: null, pointerId: null, start: 0, holding: false, triggered: false };
 
 const randLvl = () => (cherryMode ? 0 : Math.floor(Math.random() * 5));
 
@@ -622,16 +662,130 @@ function setCherryMode(on) {
   }
 }
 
+function showShakeBanner() {
+  const el = $('shakeBanner');
+  if (!el) return;
+  el.classList.add('show');
+  if (shakeBannerTimer) clearTimeout(shakeBannerTimer);
+  shakeBannerTimer = setTimeout(() => { el.classList.remove('show'); }, 2700);
+}
+function hideShakeBanner() {
+  const el = $('shakeBanner');
+  if (!el) return;
+  if (shakeBannerTimer) { clearTimeout(shakeBannerTimer); shakeBannerTimer = null; }
+  el.classList.remove('show');
+}
+
+function ensureShakeLid(enable) {
+  if (enable) {
+    if (!shakeLidBody) {
+      // 箱の上端(BOX_TOP)に見えないフタを設置して飛び出しを完全防止
+      shakeLidBody = Bodies.rectangle(VIEW_W / 2, BOX_TOP - 46, VIEW_W + 240, 100, {
+        isStatic: true, friction: 0.04, restitution: 0.45, label: 'lid',
+      });
+      Composite.add(world, shakeLidBody);
+    }
+  } else if (shakeLidBody) {
+    Composite.remove(world, shakeLidBody);
+    shakeLidBody = null;
+  }
+}
+
+function startGodShake() {
+  if (shakeRemaining > 0) return;
+  godShakeUsed = true;
+  aiming = false;
+  shakeRemaining = SHAKE_DURATION;
+  shakeSafeRemaining = SHAKE_SAFE_MS;
+  danger = false;
+  overTimer = 0;
+
+  // フタより上に浮いている落下直後のフルーツがあれば箱内側へ安全に収めてからフタを閉じる
+  for (const b of Composite.allBodies(world)) {
+    if (b.label !== 'fruit') continue;
+    const r = FRUITS[b.fruit].r;
+    if (b.position.y < BOX_TOP + 6 + r) {
+      Body.setPosition(b, {
+        x: Math.max(IN_L + r, Math.min(IN_R - r, b.position.x)),
+        y: BOX_TOP + 6 + r,
+      });
+      Body.setVelocity(b, { x: b.velocity.x || 0, y: Math.max(0, b.velocity.y || 0) });
+    }
+  }
+  ensureShakeLid(true);
+  showShakeBanner();
+  Audio.godShake();
+  drawRing();
+  burst((IN_L + IN_R) / 2, (BOX_TOP + FLOOR) / 2, 7, true);
+}
+
+function endGodShake() {
+  shakeRemaining = 0;
+  ensureShakeLid(false);
+  drawRing();
+}
+
+function applyGodShakeStep() {
+  const el = SHAKE_DURATION - shakeRemaining; // 0..3000ms
+  const prog = Math.max(0, Math.min(1, el / SHAKE_DURATION));
+  // 終了直前0.35秒はなめらかに減衰させて自然に落ち着かせる
+  const intensity = prog < 0.88 ? 1 : Math.max(0, (1 - prog) / 0.12);
+  const cx = (IN_L + IN_R) / 2;
+  const cy = (BOX_TOP + FLOOR) / 2 + 12;
+  // 前半と後半で渦の回転方向を切り替えてしっかりかき混ぜる
+  const dir = el < 1500 ? 1 : -1;
+  const waveX = Math.sin(el * 0.043) * 1.2 * intensity;
+  const waveY = (Math.cos(el * 0.055) * 1.4 - 0.5) * intensity;
+
+  for (const b of Composite.allBodies(world)) {
+    if (b.label !== 'fruit' || b.merging) continue;
+    const dx = b.position.x - cx, dy = b.position.y - cy;
+    const dist = Math.hypot(dx, dy) || 1;
+    // 渦巻き接線ベクトル + 中央へ寄せて合体連鎖を促す向心ベクトル
+    const tx = (-dy / dist) * dir, ty = (dx / dist) * dir;
+    const pull = Math.min(1, dist / 170) * 0.45;
+    const rx = (-dx / dist) * pull, ry = (-dy / dist) * pull;
+    const bottomLift = b.position.y > FLOOR - 150 ? -0.7 * intensity : 0;
+
+    let vx = (b.velocity.x || 0) * 0.955 + (tx * 1.38 + rx + waveX) * intensity;
+    let vy = (b.velocity.y || 0) * 0.955 + (ty * 1.38 + ry + waveY + bottomLift) * intensity;
+    const spd = Math.hypot(vx, vy);
+    if (spd > 15.5) { vx = (vx / spd) * 15.5; vy = (vy / spd) * 15.5; }
+    Body.setVelocity(b, { x: vx, y: vy });
+    Body.setAngularVelocity(b, Math.max(-0.26, Math.min(0.26, (b.angularVelocity || 0) + dir * 0.016 * intensity)));
+  }
+
+  // キラキラ星パーティクルを箱内に散りばめる
+  if (Math.random() < 0.65 * intensity) {
+    const cols = ['#ffe066', '#ffb0c0', '#ffffff', '#ffd166', '#b8f2e6'];
+    const px = IN_L + 24 + Math.random() * (IN_R - IN_L - 48);
+    const py = BOX_TOP + 24 + Math.random() * (FLOOR - BOX_TOP - 48);
+    particles.push({
+      x: px, y: py,
+      vx: (Math.random() - 0.5) * 2.6,
+      vy: (Math.random() - 0.5) * 2.6 - 0.6,
+      life: 0, max: 320 + Math.random() * 260,
+      col: cols[(Math.random() * cols.length) | 0],
+      size: 2.6 + Math.random() * 2.8,
+      star: true,
+    });
+  }
+}
+
 function syncGiveupBtn() {
   const btn = $('btnGiveup');
   if (btn) btn.disabled = !(running && !over);
 }
 
 function reset() {
+  endGodShake();
+  shakeSafeRemaining = 0;
+  godShakeUsed = false;
+  hideShakeBanner();
   Composite.allBodies(world).filter(b => b.label === 'fruit').forEach(b => Composite.remove(world, b));
   particles = []; rings = []; popups = []; mergeQueue = [];
   cherryMode = false;
-  suikaHolding = false; suikaHoldStart = 0; suikaTriggered = false; suikaPointerId = null;
+  cancelRingHold();
   aiming = false;
   lastRankEntryId = null;
   hideToast();
@@ -684,6 +838,7 @@ function processMerges(now) {
     const nl = l + 1, nr = FRUITS[nl].r;
     x = Math.max(IN_L + nr, Math.min(IN_R - nr, x));
     y = Math.min(FLOOR - nr, y);
+    if (shakeRemaining > 0) y = Math.max(BOX_TOP + 6 + nr, y);
     const nb = makeFruit(nl, x, y, now - SETTLE_AGE + 500, false, now);
     Body.setVelocity(nb, {
       x: Math.max(-8, Math.min(8, vx)),
@@ -720,6 +875,7 @@ function keepInside() {
     if (x < IN_L + r) { x = IN_L + r; vx = Math.abs(vx) * .2; fix = true; }
     if (x > IN_R - r) { x = IN_R - r; vx = -Math.abs(vx) * .2; fix = true; }
     if (y > FLOOR - r) { y = FLOOR - r; vy = -Math.abs(vy) * .2; fix = true; }
+    if (shakeRemaining > 0 && y < BOX_TOP + 6 + r) { y = BOX_TOP + 6 + r; vy = Math.abs(vy) * .35; fix = true; }
     if (fix) { Body.setPosition(b, { x, y }); Body.setVelocity(b, { x: vx, y: vy }); }
   }
 }
@@ -744,7 +900,7 @@ function star(g, x, y, s, rot) {
   g.closePath(); g.fill(); g.restore();
 }
 
-// ===== 入力（通常落下 & シンカの輪スイカ5秒長押し裏技） =====
+// ===== 入力（通常落下 & シンカの輪：スイカ5秒長押し／桃5秒長押し裏技） =====
 function toWorldX(cx) {
   const r = canvas.getBoundingClientRect();
   return (cx - r.left - offX) / scale;
@@ -752,41 +908,46 @@ function toWorldX(cx) {
 function getCloudX() {
   return aimX - (curLvl != null ? FRUITS[curLvl].r * .2 : 0);
 }
-function isPointOnRingSuika(cx, cy, margin = 0) {
+function hitRingTarget(target, cx, cy, margin = 0) {
   const c = $('ring');
   if (!c) return false;
   const rect = c.getBoundingClientRect();
   const px = cx - rect.left, py = cy - rect.top;
-  return Math.hypot(px - ringSuika.x, py - ringSuika.y) <= ringSuika.r + 9 + margin;
+  return Math.hypot(px - target.x, py - target.y) <= target.r + margin;
 }
 function clampAim() {
   const r = curLvl != null ? FRUITS[curLvl].r : 15;
   aimX = Math.max(IN_L + r + 1, Math.min(IN_R - r - 1, aimX));
 }
-function cancelSuikaHold() {
-  suikaHolding = false;
-  suikaHoldStart = 0;
-  suikaTriggered = false;
-  suikaPointerId = null;
+function cancelRingHold() {
+  ringHold.type = null;
+  ringHold.pointerId = null;
+  ringHold.start = 0;
+  ringHold.holding = false;
+  ringHold.triggered = false;
 }
 
 $('ringbox').addEventListener('pointerdown', e => {
   if (!running || over || rankOpen || giveupOpen) return;
   Audio.unlock();
-  if (isPointOnRingSuika(e.clientX, e.clientY, 0)) {
-    // シンカの輪の一番右のスイカ長押し開始（誤落下防止）
-    suikaHolding = true;
-    suikaPointerId = e.pointerId;
-    suikaHoldStart = performance.now();
-    suikaTriggered = false;
+  if (hitRingTarget(ringSuika, e.clientX, e.clientY, 9)) {
+    // シンカの輪の一番右「スイカ」長押し開始（オールさくらんぼモード）
+    ringHold = { type: 'suika', pointerId: e.pointerId, start: performance.now(), holding: true, triggered: false };
+    aiming = false;
+    e.stopPropagation();
+    return;
+  }
+  if (hitRingTarget(ringPeach, e.clientX, e.clientY, 6)) {
+    // シンカの輪の8番目「桃」長押し開始（神シェイク）
+    ringHold = { type: 'peach', pointerId: e.pointerId, start: performance.now(), holding: true, triggered: false };
     aiming = false;
     e.stopPropagation();
   }
 });
 
 stage.addEventListener('pointerdown', e => {
-  if (!running || over || rankOpen || giveupOpen) return;
-  if (suikaPointerId !== null) return;
+  if (!running || over || rankOpen || giveupOpen || shakeRemaining > 0) return;
+  if (ringHold.pointerId !== null) return;
   Audio.unlock();
   aiming = true;
   aimX = toWorldX(e.clientX);
@@ -795,45 +956,49 @@ stage.addEventListener('pointerdown', e => {
 
 window.addEventListener('pointermove', e => {
   if (!running || over || rankOpen || giveupOpen) return;
-  if (suikaPointerId !== null && e.pointerId === suikaPointerId) {
-    if (suikaHolding && !isPointOnRingSuika(e.clientX, e.clientY, 12)) {
-      // 5秒未満でスイカから指が外れたらカウントをリセット
-      suikaHolding = false;
-      suikaHoldStart = 0;
+  if (ringHold.pointerId !== null && e.pointerId === ringHold.pointerId) {
+    if (ringHold.holding) {
+      const target = ringHold.type === 'suika' ? ringSuika : ringPeach;
+      if (!hitRingTarget(target, e.clientX, e.clientY, 14)) {
+        // 5秒未満で指が対象フルーツから外れたらカウントをリセット
+        ringHold.holding = false;
+        ringHold.start = 0;
+      }
     }
     return;
   }
-  if (aiming || (e.pointerType === 'mouse' && suikaPointerId === null)) {
+  if (shakeRemaining > 0) return;
+  if (aiming || (e.pointerType === 'mouse' && ringHold.pointerId === null)) {
     aimX = toWorldX(e.clientX);
     clampAim();
   }
 });
 
 window.addEventListener('pointerup', e => {
-  if (suikaPointerId !== null && e.pointerId === suikaPointerId) {
-    cancelSuikaHold();
-    return; // スイカ長押し解除時はフルーツを落とさない
+  if (ringHold.pointerId !== null && e.pointerId === ringHold.pointerId) {
+    cancelRingHold();
+    return; // 長押し解除時はフルーツを誤落下させない
   }
-  if (aiming) { aiming = false; drop(); }
+  if (aiming) { aiming = false; if (shakeRemaining <= 0) drop(); }
 });
 
 window.addEventListener('pointercancel', e => {
-  if (suikaPointerId !== null && e.pointerId === suikaPointerId) {
-    cancelSuikaHold();
+  if (ringHold.pointerId !== null && e.pointerId === ringHold.pointerId) {
+    cancelRingHold();
     return;
   }
   aiming = false;
 });
 
-window.addEventListener('blur', () => { cancelSuikaHold(); aiming = false; });
+window.addEventListener('blur', () => { cancelRingHold(); aiming = false; });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { cancelSuikaHold(); aiming = false; }
+  if (document.hidden) { cancelRingHold(); aiming = false; }
 });
 window.addEventListener('contextmenu', e => e.preventDefault());
 
 function drop() {
   const now = performance.now();
-  if (!running || over || rankOpen || giveupOpen || suikaPointerId !== null || curLvl == null || now < cooldownUntil) return;
+  if (!running || over || rankOpen || giveupOpen || shakeRemaining > 0 || ringHold.pointerId !== null || curLvl == null || now < cooldownUntil) return;
   clampAim();
   makeFruit(curLvl, aimX, CLOUD_Y + 22 + FRUITS[curLvl].r, now, true, -1);
   Audio.drop();
@@ -933,7 +1098,7 @@ function renderRanking() {
 
 function openRanking() {
   Audio.unlock();
-  cancelSuikaHold();
+  cancelRingHold();
   aiming = false;
   renderRanking();
   rankOpen = true;
@@ -952,7 +1117,7 @@ function closeRanking() {
 function openGiveup() {
   if (!running || over) return;
   Audio.unlock();
-  cancelSuikaHold();
+  cancelRingHold();
   aiming = false;
   giveupOpen = true;
   $('giveupOverlay').classList.add('show');
@@ -1004,7 +1169,10 @@ function updateRankInBanner(rank) {
 function gameOver(immediate = false) {
   if (over) return;
   over = true;
-  cancelSuikaHold();
+  endGodShake();
+  shakeSafeRemaining = 0;
+  hideShakeBanner();
+  cancelRingHold();
   aiming = false;
   syncGiveupBtn();
   Audio.over();
@@ -1108,10 +1276,41 @@ function render(now, dt) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offX, dpr * offY);
-  drawBox(now);
   const holdY = curLvl != null ? CLOUD_Y + 22 + FRUITS[curLvl].r : 0;
 
-  if (running && !over) {
+  // 神シェイク中は箱と中身をブルブル振動させる
+  ctx.save();
+  if (shakeRemaining > 0) {
+    const k = Math.min(1, shakeRemaining / 350);
+    const jx = Math.sin(now * 0.095) * 4.5 * k;
+    const jy = Math.cos(now * 0.115) * 4.0 * k;
+    ctx.translate(jx, jy);
+  }
+  drawBox(now);
+
+  // 神シェイク中の渦エフェクト＆上端マジックバリア（見えないフタの可視演出）
+  if (shakeRemaining > 0) {
+    ctx.save();
+    const cx = (IN_L + IN_R) / 2, cy = (BOX_TOP + FLOOR) / 2 + 12;
+    const dir = (SHAKE_DURATION - shakeRemaining) < 1500 ? 1 : -1;
+    ctx.translate(cx, cy);
+    ctx.rotate((now / 140) * dir);
+    ctx.strokeStyle = 'rgba(255, 190, 120, 0.35)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([18, 14]);
+    ctx.beginPath(); ctx.arc(0, 0, 115, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 65, 0, TAU); ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 180, 90, 0.85)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([10, 6]);
+    ctx.beginPath(); ctx.moveTo(IN_L, BOX_TOP + 2); ctx.lineTo(IN_R, BOX_TOP + 2); ctx.stroke();
+    ctx.restore();
+  }
+
+  if (running && !over && shakeRemaining <= 0) {
     ctx.save();
     ctx.strokeStyle = cherryMode ? 'rgba(255,220,230,.92)' : 'rgba(255,255,255,.9)';
     ctx.lineWidth = 1.5; ctx.setLineDash([4, 6]);
@@ -1191,7 +1390,9 @@ function render(now, dt) {
   }
 
   drawFrame();
-  if (curLvl != null && !over) drawFruitAt(curLvl, aimX, holdY, 0);
+  ctx.restore(); // 箱振動トランスフォーム終了
+
+  if (curLvl != null && !over && shakeRemaining <= 0) drawFruitAt(curLvl, aimX, holdY, 0);
   drawCloud(getCloudX(), CLOUD_Y, now);
 }
 
@@ -1202,27 +1403,54 @@ function loop(now) {
   const dt = Math.max(0, Math.min(50, now - last));
   last = now;
   if (running && !over && !rankOpen && !giveupOpen) {
-    // シンカの輪の一番右のスイカ5秒長押し判定
-    if (suikaHolding && !suikaTriggered && suikaHoldStart > 0 && performance.now() - suikaHoldStart >= CHERRY_HOLD_MS) {
-      suikaTriggered = true;
-      setCherryMode(!cherryMode);
+    // シンカの輪5秒長押し判定（スイカ：オールさくらんぼ / 桃：神シェイク）
+    if (ringHold.holding && !ringHold.triggered && ringHold.start > 0) {
+      const elapsed = performance.now() - ringHold.start;
+      if (ringHold.type === 'suika' && elapsed >= CHERRY_HOLD_MS) {
+        ringHold.triggered = true;
+        setCherryMode(!cherryMode);
+      } else if (ringHold.type === 'peach' && elapsed >= SHAKE_HOLD_MS) {
+        ringHold.triggered = true;
+        if (godShakeUsed) {
+          showToast('🍑 神シェイクはこのゲームで使用済みです');
+          Audio.denied();
+        } else {
+          startGodShake();
+        }
+      }
     }
+
+    if (shakeRemaining > 0) {
+      shakeRemaining = Math.max(0, shakeRemaining - dt);
+      if (shakeRemaining <= 0) endGodShake();
+    }
+    if (shakeSafeRemaining > 0) {
+      shakeSafeRemaining = Math.max(0, shakeSafeRemaining - dt);
+    }
+
     acc = Math.min(acc + dt, STEP * 4);
     while (acc >= STEP) {
       physicsNow = now;
+      if (shakeRemaining > 0) applyGodShakeStep();
       Engine.update(engine, STEP);
       acc -= STEP;
     }
     if (curLvl == null && now >= cooldownUntil) { curLvl = nextLvl; nextLvl = randLvl(); clampAim(); drawNext(); }
-    // ゲームオーバー判定
-    let isOver = false;
-    for (const b of Composite.allBodies(world)) {
-      if (b.label !== 'fruit' || b.merging) continue;
-      if (now - b.born > SETTLE_AGE && b.position.y - FRUITS[b.fruit].r < DEAD_Y) { isOver = true; break; }
+
+    // ゲームオーバー判定（神シェイク3秒＋直後2秒の計5秒間は一時停止）
+    if (shakeSafeRemaining > 0) {
+      danger = false;
+      overTimer = 0;
+    } else {
+      let isOver = false;
+      for (const b of Composite.allBodies(world)) {
+        if (b.label !== 'fruit' || b.merging) continue;
+        if (now - b.born > SETTLE_AGE && b.position.y - FRUITS[b.fruit].r < DEAD_Y) { isOver = true; break; }
+      }
+      danger = isOver;
+      overTimer = isOver ? overTimer + dt : 0;
+      if (overTimer > OVER_LIMIT) gameOver(false);
     }
-    danger = isOver;
-    overTimer = isOver ? overTimer + dt : 0;
-    if (overTimer > OVER_LIMIT) gameOver(false);
   }
   if (curLvl !== prevCur) { prevCur = curLvl; drawRing(); }
   render(now, (rankOpen || giveupOpen) ? 0 : dt);
@@ -1257,7 +1485,10 @@ window.__suika = {
   get score() { return score; },
   get over() { return over; },
   get cherryMode() { return cherryMode; },
-  get suikaHolding() { return suikaHolding; },
+  get godShakeUsed() { return godShakeUsed; },
+  get shaking() { return shakeRemaining > 0; },
+  get suikaHolding() { return ringHold.holding && ringHold.type === 'suika'; },
+  get peachHolding() { return ringHold.holding && ringHold.type === 'peach'; },
   get nextLvl() { return nextLvl; },
   get curLvl() { return curLvl; },
   get frames() { return frameCount; },
@@ -1265,6 +1496,10 @@ window.__suika = {
   getRingSuikaScreenPos() {
     const r = $('ring').getBoundingClientRect();
     return { x: r.left + ringSuika.x, y: r.top + ringSuika.y };
+  },
+  getRingPeachScreenPos() {
+    const r = $('ring').getBoundingClientRect();
+    return { x: r.left + ringPeach.x, y: r.top + ringPeach.y };
   },
   ctx, canvas,
 };
