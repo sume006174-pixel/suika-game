@@ -1,3 +1,9 @@
+// ===== 共有ランキングAPI設定 =====
+// Googleスプレッドシート（Apps Script ウェブアプリ）のURLを設定するとオンライン共有ランキングが有効になります
+// 例: const RANKING_API_URL = "https://script.google.com/macros/s/AKfycb.../exec";
+// 空文字のままでも端末内のローカルランキング（localStorage）として動作します
+const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbxKmtpFrAIsjRohcI_BeXXtqTaos7eTCculuuR8P8qUiwLzUQb18Aq0qAecpyLvioPh/exec";
+
 (() => {
 'use strict';
 const { Engine, Bodies, Body, Composite, Events } = Matter;
@@ -24,6 +30,7 @@ const CLOUD_Y = 26;
 const COOLDOWN = 450, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
 const CHERRY_HOLD_MS = 5000;
 const RANK_KEY = 'suika_ranking_v1';
+const NICK_KEY = 'suika_nickname';
 const STEP = 1000 / 60;
 
 // ===== 色・安全描画ユーティリティ =====
@@ -298,8 +305,36 @@ const Audio = {
   setSe(on) { this.seOn = on; try { localStorage.setItem('suika_se', on ? '1' : '0'); } catch (_) {} },
 };
 
-// ===== スコアランキング（TOP 10・日付つき） =====
+// ===== スコアランキング（オンライン共有 & ローカルフォールバック・TOP 10） =====
 let lastRankEntryId = null;
+let remoteRanking = null;
+let rankingMode = 'local'; // 'online' | 'loading' | 'local'
+
+function hasRemoteApi() {
+  return typeof RANKING_API_URL === 'string' && /^https?:\/\//i.test(RANKING_API_URL.trim());
+}
+
+function sanitizeNickname(raw) {
+  return String(raw || '').replace(/[\r\n\t\u0000-\u001f]/g, '').trim().slice(0, 10);
+}
+
+function getRawNickname() {
+  try { return sanitizeNickname(localStorage.getItem(NICK_KEY)); } catch (_) { return ''; }
+}
+
+function getNickname() {
+  return getRawNickname() || 'ゲスト';
+}
+
+function saveNickname(raw) {
+  const clean = sanitizeNickname(raw);
+  try { localStorage.setItem(NICK_KEY, clean); } catch (_) {}
+  const s = document.getElementById('nickStart');
+  const r = document.getElementById('nickRank');
+  if (s && s.value !== clean) s.value = clean;
+  if (r && r.value !== clean) r.value = clean;
+  return clean || 'ゲスト';
+}
 
 function formatDate(d = new Date()) {
   const y = d.getFullYear();
@@ -308,40 +343,131 @@ function formatDate(d = new Date()) {
   return `${y}/${m}/${day}`;
 }
 
-function loadRanking() {
+function normalizeRankingList(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter(x => x && typeof x.score === 'number' && Number.isFinite(x.score) && x.score >= 0)
+    .map(x => ({
+      id: x.id ? String(x.id) : '',
+      name: sanitizeNickname(x.name) || 'ゲスト',
+      score: Math.floor(x.score),
+      date: typeof x.date === 'string' && x.date ? x.date : formatDate(),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 10);
+}
+
+function loadLocalRanking() {
   try {
     const raw = localStorage.getItem(RANK_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(x => x && typeof x.score === 'number' && Number.isFinite(x.score) && x.score >= 0 && typeof x.date === 'string')
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 10);
+    return normalizeRankingList(JSON.parse(raw));
   } catch (_) {
     return [];
   }
 }
 
-function saveRankingScore(sc) {
-  lastRankEntryId = null;
-  if (!(sc > 0)) return 0;
-  const list = loadRanking();
-  const entry = {
-    id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
-    score: sc,
-    date: formatDate(new Date()),
-  };
+function loadRanking() {
+  return remoteRanking !== null ? remoteRanking : loadLocalRanking();
+}
+
+function saveLocalEntry(entry) {
+  const list = loadLocalRanking();
   list.push(entry);
   list.sort((a, b) => b.score - a.score);
   const top10 = list.slice(0, 10);
   try { localStorage.setItem(RANK_KEY, JSON.stringify(top10)); } catch (_) {}
   const idx = top10.findIndex(x => x.id === entry.id);
-  if (idx !== -1) {
-    lastRankEntryId = entry.id;
-    return idx + 1; // 1〜10位
+  return idx !== -1 ? idx + 1 : 0;
+}
+
+function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  if (typeof AbortController === 'undefined') return fetch(url, options);
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+  return fetch(url, Object.assign({}, options, { signal: ctrl.signal }))
+    .finally(() => clearTimeout(tid));
+}
+
+async function fetchSharedRanking() {
+  if (!hasRemoteApi()) {
+    rankingMode = 'local';
+    updateRankBadge();
+    return loadLocalRanking();
   }
-  return 0;
+  rankingMode = 'loading';
+  updateRankBadge();
+  try {
+    const base = RANKING_API_URL.trim();
+    const sep = base.includes('?') ? '&' : '?';
+    const res = await fetchWithTimeout(`${base}${sep}t=${Date.now()}`, {
+      method: 'GET',
+      mode: 'cors',
+      redirect: 'follow',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const rawList = Array.isArray(data) ? data : (data && Array.isArray(data.top10) ? data.top10 : null);
+    if (!rawList) throw new Error('Invalid payload');
+    remoteRanking = normalizeRankingList(rawList);
+    rankingMode = 'online';
+    updateRankBadge();
+    return remoteRanking;
+  } catch (_) {
+    // 通信エラー・オフライン時はローカルランキングへ自動フォールバック
+    remoteRanking = null;
+    rankingMode = 'local';
+    updateRankBadge();
+    return loadLocalRanking();
+  }
+}
+
+async function submitScoreToRanking(sc) {
+  lastRankEntryId = null;
+  if (!(sc > 0)) return { rank: 0, online: false };
+  const entry = {
+    id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+    name: getNickname(),
+    score: Math.floor(sc),
+    date: formatDate(new Date()),
+  };
+  const localRank = saveLocalEntry(entry);
+  if (localRank > 0) lastRankEntryId = entry.id;
+
+  if (!hasRemoteApi()) {
+    rankingMode = 'local';
+    updateRankBadge();
+    return { rank: localRank, online: false };
+  }
+
+  try {
+    // CORSプリフライトを発生させないよう Content-Type: text/plain でJSON文字列をPOST
+    const res = await fetchWithTimeout(RANKING_API_URL.trim(), {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(entry),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (data && Array.isArray(data.top10)) {
+      remoteRanking = normalizeRankingList(data.top10);
+      rankingMode = 'online';
+      updateRankBadge();
+      const idx = remoteRanking.findIndex(x => x.id === entry.id);
+      const sharedRank = idx !== -1 ? idx + 1 : (typeof data.rank === 'number' && data.rank >= 1 && data.rank <= 10 ? data.rank : 0);
+      lastRankEntryId = sharedRank > 0 ? entry.id : null;
+      return { rank: sharedRank, online: true };
+    }
+    throw new Error('Invalid response');
+  } catch (_) {
+    remoteRanking = null;
+    rankingMode = 'local';
+    updateRankBadge();
+    return { rank: localRank, online: false };
+  }
 }
 
 // ===== DOM / キャンバス =====
@@ -714,48 +840,87 @@ function drop() {
   curLvl = null; cooldownUntil = now + COOLDOWN;
 }
 
-// iOSのズーム・スクロール抑止（ランキング一覧内の縦スクロールのみ許可）
+// iOSのズーム・スクロール抑止（ランキング一覧内の縦スクロールと入力欄操作は許可）
 ['gesturestart', 'gesturechange', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
 document.addEventListener('touchmove', e => {
-  if (rankOpen && e.target && e.target.closest && e.target.closest('.rank-list')) return;
+  if (e.target && e.target.closest && (e.target.closest('.rank-list') || e.target.closest('input'))) return;
   e.preventDefault();
 }, { passive: false });
 let lastTouch = 0;
 document.addEventListener('touchend', e => {
   const n = Date.now();
-  if (n - lastTouch < 350 && (!e.target || !e.target.closest || !e.target.closest('button'))) e.preventDefault();
+  if (n - lastTouch < 350 && (!e.target || !e.target.closest || !e.target.closest('button, input, label'))) e.preventDefault();
   lastTouch = n;
 }, { passive: false });
 
-// ===== ランキングUI・ボタン =====
+// ===== ニックネーム欄・ランキングUI・ボタン =====
+function initNicknameInputs() {
+  const saved = getRawNickname();
+  ['nickStart', 'nickRank'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.value = saved;
+    el.addEventListener('input', () => saveNickname(el.value));
+    el.addEventListener('change', () => saveNickname(el.value));
+    el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } });
+    el.addEventListener('blur', () => {
+      saveNickname(el.value);
+      window.scrollTo(0, 0);
+      setTimeout(resize, 100);
+    });
+  });
+}
+
+function updateRankBadge() {
+  const b = $('rankModeBadge');
+  if (!b) return;
+  if (rankingMode === 'online') {
+    b.textContent = '🌐 共有TOP10';
+    b.classList.add('online');
+  } else if (rankingMode === 'loading') {
+    b.textContent = '更新中...';
+    b.classList.remove('online');
+  } else {
+    b.textContent = '📱 端末内';
+    b.classList.remove('online');
+  }
+}
+
 function renderRanking() {
   const ul = $('rankList');
   if (!ul) return;
   ul.innerHTML = '';
+  updateRankBadge();
   const list = loadRanking();
   const medals = ['🥇', '🥈', '🥉'];
   for (let i = 0; i < 10; i++) {
     const item = list[i];
     const li = document.createElement('li');
-    li.className = 'rank-row' + (i < 3 ? ' top' + (i + 1) : '') + (!item ? ' empty' : '') + (item && item.id === lastRankEntryId ? ' current' : '');
+    li.className = 'rank-row' + (i < 3 ? ' top' + (i + 1) : '') + (!item ? ' empty' : '') + (item && item.id && item.id === lastRankEntryId ? ' current' : '');
 
     const pos = document.createElement('span');
-    pos.className = 'rank-pos';
-    pos.textContent = i < 3 ? `${medals[i]}${i + 1}位` : `${i + 1}位`;
+    pos.className = 'rank-pos' + (i >= 3 ? ' no-medal' : '');
+    pos.textContent = i < 3 ? `${medals[i]} ${i + 1}位` : `${i + 1}位`;
+
+    const nm = document.createElement('span');
+    nm.className = 'rank-name';
+    nm.textContent = item ? (item.name || 'ゲスト') : '---';
 
     const sc = document.createElement('span');
     sc.className = 'rank-score';
     sc.textContent = item ? item.score.toLocaleString('ja-JP') : '---';
 
     li.appendChild(pos);
-    li.appendChild(sc);
+    li.appendChild(nm);
 
-    if (item && item.id === lastRankEntryId) {
+    if (item && item.id && item.id === lastRankEntryId) {
       const badge = document.createElement('span');
       badge.className = 'rank-new';
       badge.textContent = 'NEW';
       li.appendChild(badge);
     }
+
+    li.appendChild(sc);
 
     const dt = document.createElement('span');
     dt.className = 'rank-date';
@@ -773,8 +938,12 @@ function openRanking() {
   renderRanking();
   rankOpen = true;
   $('rankOverlay').classList.add('show');
+  if (hasRemoteApi()) {
+    fetchSharedRanking().then(() => { if (rankOpen) renderRanking(); });
+  }
 }
 function closeRanking() {
+  if ($('nickRank')) $('nickRank').blur();
   rankOpen = false;
   $('rankOverlay').classList.remove('show');
   last = performance.now();
@@ -799,6 +968,7 @@ const syncBtns = () => { btnSe.classList.toggle('off', !Audio.seOn); btnBgm.clas
 btnSe.onclick = () => { Audio.unlock(); Audio.setSe(!Audio.seOn); syncBtns(); };
 btnBgm.onclick = () => { Audio.unlock(); Audio.setBgm(!Audio.bgmOn); syncBtns(); };
 syncBtns();
+initNicknameInputs();
 
 $('btnRank').onclick = openRanking;
 $('btnOverRank').onclick = openRanking;
@@ -810,8 +980,26 @@ $('btnGiveupCancel').onclick = closeGiveup;
 $('btnGiveupOk').onclick = () => { closeGiveup(); gameOver(true); };
 $('giveupOverlay').addEventListener('click', e => { if (e.target === $('giveupOverlay')) closeGiveup(); });
 
-$('btnStart').onclick = () => { Audio.unlock(); $('startOverlay').classList.remove('show'); running = true; reset(); };
+$('btnStart').onclick = () => {
+  if ($('nickStart')) saveNickname($('nickStart').value);
+  Audio.unlock();
+  $('startOverlay').classList.remove('show');
+  running = true;
+  reset();
+};
 $('btnRetry').onclick = () => { Audio.unlock(); closeRanking(); closeGiveup(); $('overOverlay').classList.remove('show'); running = true; reset(); };
+
+function updateRankInBanner(rank) {
+  const rankEl = $('rankInMsg');
+  if (!rankEl) return;
+  if (rank >= 1 && rank <= 10) {
+    rankEl.textContent = `🏆 ${rank}位にランクイン！`;
+    rankEl.classList.add('show');
+  } else {
+    rankEl.textContent = '';
+    rankEl.classList.remove('show');
+  }
+}
 
 function gameOver(immediate = false) {
   if (over) return;
@@ -820,18 +1008,17 @@ function gameOver(immediate = false) {
   aiming = false;
   syncGiveupBtn();
   Audio.over();
-  const rank = saveRankingScore(score);
-  $('finalScore').textContent = score.toLocaleString('ja-JP');
+  const finalSc = score;
+  $('finalScore').textContent = finalSc.toLocaleString('ja-JP');
   $('finalBest').textContent = best.toLocaleString('ja-JP');
-  $('newRecord').classList.toggle('show', score > startBest && score > 0);
-  const rankEl = $('rankInMsg');
-  if (rank >= 1 && rank <= 10) {
-    rankEl.textContent = `🏆 ${rank}位にランクイン！`;
-    rankEl.classList.add('show');
-  } else {
-    rankEl.textContent = '';
-    rankEl.classList.remove('show');
-  }
+  $('newRecord').classList.toggle('show', finalSc > startBest && finalSc > 0);
+  updateRankInBanner(0);
+
+  submitScoreToRanking(finalSc).then(({ rank }) => {
+    updateRankInBanner(rank);
+    if (rankOpen) renderRanking();
+  });
+
   if (immediate) $('overOverlay').classList.add('show');
   else setTimeout(() => $('overOverlay').classList.add('show'), 900);
 }
@@ -1056,6 +1243,10 @@ $('best').textContent = best;
 nextLvl = randLvl();
 syncGiveupBtn();
 resize();
+// 起動時に共有ランキング（RANKING_API_URL設定時）を事前取得
+if (hasRemoteApi()) {
+  fetchSharedRanking().then(() => { if (rankOpen) renderRanking(); });
+}
 requestAnimationFrame(safeLoop);
 
 // テスト・デバッグ用フック

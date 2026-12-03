@@ -105,8 +105,8 @@ html, body {
 }
 .bigbtn.dangerbtn:active { transform: translateY(2px); box-shadow: 0 2px 0 #9e2916; }
 .card {
-  background: #fff8ea; border: 4px solid #c8925a; border-radius: 24px; padding: 22px 24px; text-align: center;
-  box-shadow: 0 6px 0 #a8743f, 0 12px 30px rgba(0,0,0,.25); min-width: 268px; max-width: 348px; width: 100%;
+  background: #fff8ea; border: 4px solid #c8925a; border-radius: 24px; padding: 22px 22px; text-align: center;
+  box-shadow: 0 6px 0 #a8743f, 0 12px 30px rgba(0,0,0,.25); min-width: 268px; max-width: 360px; width: 100%;
   transform: scale(.92); transition: transform .25s cubic-bezier(.3,1.6,.5,1);
 }
 .overlay.show .card { transform: scale(1); }
@@ -145,19 +145,54 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .bigbtn.compact { margin-top: 12px; font-size: 17px; padding: 9px 32px; }
 .bigbtn:active { transform: translateY(3px); box-shadow: 0 2px 0 #b44a17; }
 
+/* ニックネーム入力欄（iOS Safari自動ズーム防止のため16px指定・テキスト選択許可） */
+.nick-box {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin: 0 auto 4px; padding: 6px 12px; border-radius: 14px;
+  background: #fff3dc; border: 2px solid #c8925a; max-width: 250px;
+}
+.nick-label { font-size: 12px; font-weight: 900; color: #8c5222; white-space: nowrap; flex: none; }
+.nick-input {
+  flex: 1; min-width: 0; width: 100%; border: none; outline: none; background: transparent;
+  font: inherit; font-size: 16px; font-weight: 800; color: #6b3f1d;
+  padding: 2px 4px; border-radius: 6px;
+  -webkit-user-select: text; user-select: text;
+  -webkit-touch-callout: default; touch-action: manipulation;
+}
+.nick-input::placeholder { color: #bfa082; font-weight: 700; }
+.nick-input:focus { background: rgba(255,255,255,.75); }
+
 /* ランキングポップアップ */
-.rank-card { padding: 18px 18px 16px; }
+.rank-card { padding: 16px 14px 14px; }
+.rank-card h2 { margin-bottom: 6px; }
+.rank-subbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 8px;
+}
+.nick-inline {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  background: #fff3dc; border: 1.5px solid #c8925a; border-radius: 10px; padding: 3px 8px;
+}
+.nick-inline span { font-size: 11px; font-weight: 900; color: #8c5222; white-space: nowrap; flex: none; }
+.nick-input.compact { padding: 1px 2px; }
+.rank-mode {
+  flex: none; white-space: nowrap; font-size: 10.5px; font-weight: 800;
+  color: #8c5222; background: #f6e4c6; border: 1.5px solid #d5ab78;
+  padding: 4px 8px; border-radius: 999px;
+}
+.rank-mode.online { background: #e3f7e8; border-color: #6ab97d; color: #257239; }
+
 .rank-list {
   list-style: none; text-align: left;
   display: flex; flex-direction: column; gap: 4px;
-  max-height: 58dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
-  padding: 2px 2px;
+  max-height: 55dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  padding: 2px 1px;
 }
 .rank-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 5px 10px; border-radius: 10px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px; border-radius: 10px;
   background: rgba(255, 245, 224, .85); border: 1.5px solid #e2c298;
-  font-size: 13px; font-weight: 800;
+  font-size: 12.5px; font-weight: 800; white-space: nowrap;
 }
 .rank-row.top1 { background: linear-gradient(90deg, #fff5cc, #ffefc2); border-color: #e2a93b; }
 .rank-row.top2 { background: linear-gradient(90deg, #f6f7f9, #eceff3); border-color: #b7c0cc; }
@@ -165,11 +200,26 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .rank-row.current {
   border-color: #e8682a; box-shadow: 0 0 0 2px rgba(232, 104, 42, .25);
 }
-.rank-pos { width: 38px; flex: none; font-weight: 900; color: #8c5222; text-align: center; font-size: 13px; }
-.rank-score { flex: 1; font-size: 16px; font-weight: 900; color: #e2682a; }
-.rank-row.empty .rank-score { color: #c5a482; font-size: 13px; font-weight: 700; }
+.rank-pos {
+  width: 48px; flex: none; white-space: nowrap;
+  font-weight: 900; color: #8c5222; text-align: left; font-size: 12.5px; line-height: 1.2;
+}
+.rank-pos.no-medal { padding-left: 16px; }
+.rank-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px; font-weight: 800; color: #6b3f1d;
+}
+.rank-row.empty .rank-name { color: #c5a482; font-weight: 700; }
+.rank-score {
+  flex: none; white-space: nowrap; text-align: right; min-width: 40px;
+  font-size: 15px; font-weight: 900; color: #e2682a; font-variant-numeric: tabular-nums;
+}
+.rank-row.empty .rank-score { color: #c5a482; font-size: 12.5px; font-weight: 700; }
 .rank-new {
   font-size: 9px; font-weight: 900; color: #fff; background: #e23a5b;
-  padding: 2px 5px; border-radius: 999px; flex: none;
+  padding: 2px 5px; border-radius: 999px; flex: none; white-space: nowrap;
 }
-.rank-date { font-size: 11px; font-weight: 700; color: #9c6b3e; flex: none; font-variant-numeric: tabular-nums; }
+.rank-date {
+  font-size: 10.5px; font-weight: 700; color: #9c6b3e;
+  flex: none; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
