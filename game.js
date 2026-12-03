@@ -22,6 +22,8 @@ const WALL = 12, IN_L = 12, IN_R = 412, VIEW_W = 424;
 const BOX_TOP = 130, DEAD_Y = 150, FLOOR = 660, VIEW_H = 672;
 const CLOUD_Y = 26;
 const COOLDOWN = 450, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
+const CHERRY_HOLD_MS = 10000;
+const RANK_KEY = 'suika_ranking_v1';
 const STEP = 1000 / 60;
 
 // ===== 色・安全描画ユーティリティ =====
@@ -201,7 +203,6 @@ const Audio = {
         this.master = this.ctx.createGain(); this.master.gain.value = .8; this.master.connect(this.ctx.destination);
         this.se = this.ctx.createGain(); this.se.connect(this.master);
         this.bgm = this.ctx.createGain(); this.bgm.gain.value = this.bgmOn ? .5 : 0; this.bgm.connect(this.master);
-        // iOS: 無音バッファで解錠
         const b = this.ctx.createBuffer(1, 1, 22050), s = this.ctx.createBufferSource();
         s.buffer = b; s.connect(this.ctx.destination); s.start(0);
         this.startBgm();
@@ -252,6 +253,14 @@ const Audio = {
       this.tone(260, this.ctx.currentTime, .12, 'sine', .18, 120);
     } catch (_) {}
   },
+  secret(on) {
+    try {
+      if (!this.ctx || !this.seOn) return;
+      const t = this.ctx.currentTime;
+      const notes = on ? [523, 659, 784, 1047] : [784, 659, 523];
+      notes.forEach((f, i) => this.tone(f, t + i * .07, .25, 'triangle', .16));
+    } catch (_) {}
+  },
   over() {
     try {
       if (!this.ctx || !this.seOn) return;
@@ -259,7 +268,6 @@ const Audio = {
       [523, 440, 349, 262].forEach((f, i) => this.tone(f, t + i * .18, .35, 'triangle', .18));
     } catch (_) {}
   },
-  // やさしいBGM（ペンタトニックのオルゴール風）
   startBgm() {
     if (this.bgmTimer) return;
     const mel = [72,0,76,79, 81,0,79,76, 74,0,76,72, 69,0,72,0, 72,0,76,79, 84,0,81,79, 76,79,74,76, 72,0,0,0];
@@ -271,7 +279,6 @@ const Audio = {
       try {
         if (!this.ctx || this.ctx.state !== 'running' || !this.bgmOn) return;
         const now = this.ctx.currentTime;
-        // スリープ復帰やミュート解除後に過去ノートを一気に大量生成しないよう補正
         if (next < now - 0.05) next = now + 0.05;
         let guard = 0;
         while (next < now + .3 && guard++ < 4) {
@@ -285,11 +292,57 @@ const Audio = {
     }, 100);
   },
   setBgm(on) {
-    this.bgmOn = on; localStorage.setItem('suika_bgm', on ? '1' : '0');
+    this.bgmOn = on; try { localStorage.setItem('suika_bgm', on ? '1' : '0'); } catch (_) {}
     try { if (this.bgm && this.ctx) this.bgm.gain.setTargetAtTime(on ? .5 : 0.0001, this.ctx.currentTime, .08); } catch (_) {}
   },
-  setSe(on) { this.seOn = on; localStorage.setItem('suika_se', on ? '1' : '0'); },
+  setSe(on) { this.seOn = on; try { localStorage.setItem('suika_se', on ? '1' : '0'); } catch (_) {} },
 };
+
+// ===== スコアランキング（TOP 10・日付つき） =====
+let lastRankEntryId = null;
+
+function formatDate(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}/${m}/${day}`;
+}
+
+function loadRanking() {
+  try {
+    const raw = localStorage.getItem(RANK_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(x => x && typeof x.score === 'number' && Number.isFinite(x.score) && x.score >= 0 && typeof x.date === 'string')
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 10);
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRankingScore(sc) {
+  lastRankEntryId = null;
+  if (!(sc > 0)) return 0;
+  const list = loadRanking();
+  const entry = {
+    id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+    score: sc,
+    date: formatDate(new Date()),
+  };
+  list.push(entry);
+  list.sort((a, b) => b.score - a.score);
+  const top10 = list.slice(0, 10);
+  try { localStorage.setItem(RANK_KEY, JSON.stringify(top10)); } catch (_) {}
+  const idx = top10.findIndex(x => x.id === entry.id);
+  if (idx !== -1) {
+    lastRankEntryId = entry.id;
+    return idx + 1; // 1〜10位
+  }
+  return 0;
+}
 
 // ===== DOM / キャンバス =====
 const $ = id => document.getElementById(id);
@@ -359,6 +412,23 @@ function drawRing() {
   });
 }
 
+// ===== トースト通知 =====
+let toastTimer = null;
+function showToast(msg) {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.classList.remove('show'); }, 2800);
+}
+function hideToast() {
+  const el = $('toast');
+  if (!el) return;
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  el.classList.remove('show');
+}
+
 // ===== 物理エンジン =====
 const engine = Engine.create({ positionIterations: 10, velocityIterations: 8 });
 engine.gravity.y = 1.2;
@@ -381,12 +451,20 @@ function makeFruit(l, x, y, bornTime, dropped, popStart = -1) {
 }
 
 // ===== ゲーム状態 =====
-let score = 0, best = +(localStorage.getItem('suika_best') || 0), startBest = best;
+const initialTop = loadRanking()[0];
+let score = 0;
+let best = Math.max(+(localStorage.getItem('suika_best') || 0), initialTop ? initialTop.score : 0);
+let startBest = best;
 let cooldownUntil = 0, aimX = VIEW_W / 2, aiming = false;
-let running = false, over = false, overTimer = 0, danger = false;
+let running = false, over = false, rankOpen = false, overTimer = 0, danger = false;
 let mergeQueue = [], particles = [], rings = [], popups = [];
 let physicsNow = performance.now();
-const randLvl = () => Math.floor(Math.random() * 5);
+
+// 隠し裏技「オールさくらんぼモード」状態
+let cherryMode = false;
+let cloudHolding = false, cloudHoldStart = 0, cloudTriggered = false, cloudPointerId = null;
+
+const randLvl = () => (cherryMode ? 0 : Math.floor(Math.random() * 5));
 
 function setScore(v) {
   score = v; $('score').textContent = score;
@@ -394,9 +472,28 @@ function setScore(v) {
   $('best').textContent = best;
 }
 
+function setCherryMode(on) {
+  cherryMode = !!on;
+  if (cherryMode) {
+    nextLvl = 0;
+    drawNext();
+    showToast('🍒 裏技発動！さくらんぼモード');
+    Audio.secret(true);
+    burst(getCloudX(), CLOUD_Y + 4, 0, false);
+  } else {
+    showToast('☁️ さくらんぼモード解除');
+    Audio.secret(false);
+  }
+}
+
 function reset() {
   Composite.allBodies(world).filter(b => b.label === 'fruit').forEach(b => Composite.remove(world, b));
   particles = []; rings = []; popups = []; mergeQueue = [];
+  cherryMode = false;
+  cloudHolding = false; cloudHoldStart = 0; cloudTriggered = false; cloudPointerId = null;
+  aiming = false;
+  lastRankEntryId = null;
+  hideToast();
   setScore(0); over = false; overTimer = 0; danger = false;
   curLvl = randLvl(); nextLvl = randLvl(); cooldownUntil = 0; startBest = best;
   drawNext(); drawRing();
@@ -424,7 +521,7 @@ function onCollide(e) {
 function processMerges(now) {
   if (mergeQueue.length === 0) return;
   const batch = mergeQueue;
-  mergeQueue = []; // 先に空にして例外時の無限再処理を防ぐ
+  mergeQueue = [];
   for (const [a, b] of batch) {
     if (!Composite.get(world, a.id, 'body') || !Composite.get(world, b.id, 'body')) continue;
     const l = a.fruit;
@@ -444,7 +541,6 @@ function processMerges(now) {
       continue;
     }
     const nl = l + 1, nr = FRUITS[nl].r;
-    // 壁際・底際での合体時に壁外へめり込まないよう内側座標にクランプ
     x = Math.max(IN_L + nr, Math.min(IN_R - nr, x));
     y = Math.min(FLOOR - nr, y);
     const nb = makeFruit(nl, x, y, now - SETTLE_AGE + 500, false, now);
@@ -453,7 +549,6 @@ function processMerges(now) {
       y: Math.max(-8, Math.min(8, vy)),
     });
     setScore(score + FRUITS[nl].score);
-    // 周囲のフルーツを自然に押し出す
     for (const o of Composite.allBodies(world)) {
       if (o.label !== 'fruit' || o === nb || o.merging) continue;
       const dx = o.position.x - x, dy = o.position.y - y;
@@ -472,7 +567,7 @@ function processMerges(now) {
   }
 }
 
-// 壁抜け防止：万一めり込んだら箱の内側へ戻す
+// 壁抜け防止
 function keepInside() {
   for (const b of Composite.allBodies(world)) {
     if (b.label !== 'fruit') continue;
@@ -508,40 +603,199 @@ function star(g, x, y, s, rot) {
   g.closePath(); g.fill(); g.restore();
 }
 
-// ===== 入力 =====
-function toWorldX(cx) { const r = canvas.getBoundingClientRect(); return (cx - r.left - offX) / scale; }
-function clampAim() { const r = curLvl != null ? FRUITS[curLvl].r : 15; aimX = Math.max(IN_L + r + 1, Math.min(IN_R - r - 1, aimX)); }
-stage.addEventListener('pointerdown', e => { if (!running || over) return; Audio.unlock(); aiming = true; aimX = toWorldX(e.clientX); clampAim(); });
-window.addEventListener('pointermove', e => { if (!running || over) return; if (aiming || e.pointerType === 'mouse') { aimX = toWorldX(e.clientX); clampAim(); } });
-window.addEventListener('pointerup', () => { if (aiming) { aiming = false; drop(); } });
-window.addEventListener('pointercancel', () => { aiming = false; });
+// ===== 入力（通常落下 & 雲10秒長押し裏技） =====
+function toWorld(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: (cx - r.left - offX) / scale,
+    y: (cy - r.top - offY) / scale,
+  };
+}
+function getCloudX() {
+  return aimX - (curLvl != null ? FRUITS[curLvl].r * .2 : 0);
+}
+function isPointOnCloud(wx, wy, margin = 0) {
+  const cx = getCloudX();
+  return Math.abs(wx - cx) <= 44 + margin && wy >= -14 - margin && wy <= 54 + margin;
+}
+function clampAim() {
+  const r = curLvl != null ? FRUITS[curLvl].r : 15;
+  aimX = Math.max(IN_L + r + 1, Math.min(IN_R - r - 1, aimX));
+}
+function cancelCloudHold() {
+  cloudHolding = false;
+  cloudHoldStart = 0;
+  cloudTriggered = false;
+  cloudPointerId = null;
+}
+
+stage.addEventListener('pointerdown', e => {
+  if (!running || over || rankOpen) return;
+  Audio.unlock();
+  const pt = toWorld(e.clientX, e.clientY);
+  if (isPointOnCloud(pt.x, pt.y, 0)) {
+    // 雲タッチ開始：誤落下させず10秒カウント開始
+    cloudHolding = true;
+    cloudPointerId = e.pointerId;
+    cloudHoldStart = performance.now();
+    cloudTriggered = false;
+    aiming = false;
+    return;
+  }
+  cancelCloudHold();
+  aiming = true;
+  aimX = pt.x;
+  clampAim();
+});
+
+window.addEventListener('pointermove', e => {
+  if (!running || over || rankOpen) return;
+  if (cloudPointerId !== null && e.pointerId === cloudPointerId) {
+    if (cloudHolding) {
+      const pt = toWorld(e.clientX, e.clientY);
+      // 指が雲から外れたら10秒カウントをリセット（誤落下防止のためpointerupまでdropしない）
+      if (!isPointOnCloud(pt.x, pt.y, 8)) {
+        cloudHolding = false;
+        cloudHoldStart = 0;
+      }
+    }
+    return;
+  }
+  if (aiming || (e.pointerType === 'mouse' && cloudPointerId === null)) {
+    aimX = toWorld(e.clientX, e.clientY).x;
+    clampAim();
+  }
+});
+
+window.addEventListener('pointerup', e => {
+  if (cloudPointerId !== null && e.pointerId === cloudPointerId) {
+    cancelCloudHold();
+    return; // 雲タッチ解除時はフルーツを落とさない
+  }
+  if (aiming) { aiming = false; drop(); }
+});
+
+window.addEventListener('pointercancel', e => {
+  if (cloudPointerId !== null && e.pointerId === cloudPointerId) {
+    cancelCloudHold();
+    return;
+  }
+  aiming = false;
+});
+
+window.addEventListener('blur', () => { cancelCloudHold(); aiming = false; });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { cancelCloudHold(); aiming = false; }
+});
+window.addEventListener('contextmenu', e => e.preventDefault());
+
 function drop() {
   const now = performance.now();
-  if (!running || over || curLvl == null || now < cooldownUntil) return;
+  if (!running || over || rankOpen || curLvl == null || now < cooldownUntil) return;
   clampAim();
   makeFruit(curLvl, aimX, CLOUD_Y + 22 + FRUITS[curLvl].r, now, true, -1);
   Audio.drop();
   curLvl = null; cooldownUntil = now + COOLDOWN;
 }
-// iOSのズーム・スクロール抑止
-['gesturestart', 'gesturechange', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
-document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
-let lastTouch = 0;
-document.addEventListener('touchend', e => { const n = Date.now(); if (n - lastTouch < 350 && !e.target.closest('button')) e.preventDefault(); lastTouch = n; }, { passive: false });
 
-// ===== ボタン =====
+// iOSのズーム・スクロール抑止（ランキング一覧内の縦スクロールのみ許可）
+['gesturestart', 'gesturechange', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+document.addEventListener('touchmove', e => {
+  if (rankOpen && e.target && e.target.closest && e.target.closest('.rank-list')) return;
+  e.preventDefault();
+}, { passive: false });
+let lastTouch = 0;
+document.addEventListener('touchend', e => {
+  const n = Date.now();
+  if (n - lastTouch < 350 && (!e.target || !e.target.closest || !e.target.closest('button'))) e.preventDefault();
+  lastTouch = n;
+}, { passive: false });
+
+// ===== ランキングUI・ボタン =====
+function renderRanking() {
+  const ul = $('rankList');
+  if (!ul) return;
+  ul.innerHTML = '';
+  const list = loadRanking();
+  const medals = ['🥇', '🥈', '🥉'];
+  for (let i = 0; i < 10; i++) {
+    const item = list[i];
+    const li = document.createElement('li');
+    li.className = 'rank-row' + (i < 3 ? ' top' + (i + 1) : '') + (!item ? ' empty' : '') + (item && item.id === lastRankEntryId ? ' current' : '');
+
+    const pos = document.createElement('span');
+    pos.className = 'rank-pos';
+    pos.textContent = i < 3 ? `${medals[i]}${i + 1}位` : `${i + 1}位`;
+
+    const sc = document.createElement('span');
+    sc.className = 'rank-score';
+    sc.textContent = item ? item.score.toLocaleString('ja-JP') : '---';
+
+    li.appendChild(pos);
+    li.appendChild(sc);
+
+    if (item && item.id === lastRankEntryId) {
+      const badge = document.createElement('span');
+      badge.className = 'rank-new';
+      badge.textContent = 'NEW';
+      li.appendChild(badge);
+    }
+
+    const dt = document.createElement('span');
+    dt.className = 'rank-date';
+    dt.textContent = item ? item.date : '----/--/--';
+    li.appendChild(dt);
+
+    ul.appendChild(li);
+  }
+}
+
+function openRanking() {
+  Audio.unlock();
+  cancelCloudHold();
+  aiming = false;
+  renderRanking();
+  rankOpen = true;
+  $('rankOverlay').classList.add('show');
+}
+function closeRanking() {
+  rankOpen = false;
+  $('rankOverlay').classList.remove('show');
+  last = performance.now();
+}
+
 const btnSe = $('btnSe'), btnBgm = $('btnBgm');
 const syncBtns = () => { btnSe.classList.toggle('off', !Audio.seOn); btnBgm.classList.toggle('off', !Audio.bgmOn); };
 btnSe.onclick = () => { Audio.unlock(); Audio.setSe(!Audio.seOn); syncBtns(); };
 btnBgm.onclick = () => { Audio.unlock(); Audio.setBgm(!Audio.bgmOn); syncBtns(); };
 syncBtns();
+
+$('btnRank').onclick = openRanking;
+$('btnOverRank').onclick = openRanking;
+$('btnRankClose').onclick = closeRanking;
+$('rankOverlay').addEventListener('click', e => { if (e.target === $('rankOverlay')) closeRanking(); });
+
 $('btnStart').onclick = () => { Audio.unlock(); $('startOverlay').classList.remove('show'); reset(); running = true; };
-$('btnRetry').onclick = () => { Audio.unlock(); $('overOverlay').classList.remove('show'); reset(); running = true; };
+$('btnRetry').onclick = () => { Audio.unlock(); closeRanking(); $('overOverlay').classList.remove('show'); reset(); running = true; };
 
 function gameOver() {
-  over = true; Audio.over();
-  $('finalScore').textContent = score; $('finalBest').textContent = best;
+  if (over) return;
+  over = true;
+  cancelCloudHold();
+  aiming = false;
+  Audio.over();
+  const rank = saveRankingScore(score);
+  $('finalScore').textContent = score.toLocaleString('ja-JP');
+  $('finalBest').textContent = best.toLocaleString('ja-JP');
   $('newRecord').classList.toggle('show', score > startBest && score > 0);
+  const rankEl = $('rankInMsg');
+  if (rank >= 1 && rank <= 10) {
+    rankEl.textContent = `🏆 ${rank}位にランクイン！`;
+    rankEl.classList.add('show');
+  } else {
+    rankEl.textContent = '';
+    rankEl.classList.remove('show');
+  }
   setTimeout(() => $('overOverlay').classList.add('show'), 900);
 }
 
@@ -573,15 +827,36 @@ function drawFrame() {
 function drawCloud(x, y, t) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   y += Math.sin(t / 400) * 2;
+  // 長押し中は後半にほんのりプルプル震える演出
+  if (cloudHolding && !cloudTriggered && cloudHoldStart > 0) {
+    const prog = Math.min(1, Math.max(0, (performance.now() - cloudHoldStart) / CHERRY_HOLD_MS));
+    if (prog > 0.25) x += Math.sin(t / 32) * 1.4 * prog;
+  }
   ctx.save();
   ctx.save();
-  ctx.shadowColor = 'rgba(120,80,40,.25)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
-  ctx.fillStyle = '#fff';
+  if (cherryMode) {
+    ctx.shadowColor = 'rgba(210,55,85,.28)'; ctx.shadowBlur = 7; ctx.shadowOffsetY = 2;
+    const cg = ctx.createLinearGradient(x, y - 24, x, y + 20);
+    cg.addColorStop(0, '#fff0f3');
+    cg.addColorStop(0.55, '#ffc6d2');
+    cg.addColorStop(1, '#ffa3b7');
+    ctx.fillStyle = cg;
+  } else {
+    ctx.shadowColor = 'rgba(120,80,40,.25)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+    ctx.fillStyle = '#fff';
+  }
   [[-24, 4, 12], [-10, -6, 16], [8, -8, 17], [24, 2, 13], [0, 6, 15], [-16, 8, 11], [16, 8, 11]].forEach(([dx, dy, r]) => circ(ctx, x + dx, y + dy, r));
   ctx.restore();
-  ctx.fillStyle = 'rgba(255,140,160,.5)';
-  ellip(ctx, x - 13, y + 6, 4, 2.5);
-  ellip(ctx, x + 13, y + 6, 4, 2.5);
+
+  // さくらんぼモード中は頭に小さな葉っぱと茎のワンポイント
+  if (cherryMode) {
+    stem(ctx, x + 2, y - 22, x + 5, y - 30, x + 11, y - 31, 1.8, '#6a9a2f');
+    leaf(ctx, x + 9, y - 30, 9, 3.8, -0.35, '#58b44b');
+  }
+
+  ctx.fillStyle = cherryMode ? 'rgba(232,45,80,.5)' : 'rgba(255,140,160,.5)';
+  ellip(ctx, x - 13, y + 6, 4.3, 2.7);
+  ellip(ctx, x + 13, y + 6, 4.3, 2.7);
   ctx.fillStyle = '#3a2416';
   const blink = (t % 3200) < 120 ? .25 : 1;
   ellip(ctx, x - 7, y + 1, 2, 2.6 * blink);
@@ -605,7 +880,6 @@ function drawFruitAt(l, x, y, ang, s = 1) {
 const easeBack = k => { const c = 2.2; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
 
 function render(now, dt) {
-  // 毎フレーム先頭でCanvas状態を完全リセット（前フレームの状態漏れを防止）
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
@@ -618,15 +892,14 @@ function render(now, dt) {
   drawBox(now);
   const holdY = curLvl != null ? CLOUD_Y + 22 + FRUITS[curLvl].r : 0;
 
-  // ガイドライン
   if (running && !over) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 6]);
+    ctx.strokeStyle = cherryMode ? 'rgba(255,220,230,.92)' : 'rgba(255,255,255,.9)';
+    ctx.lineWidth = 1.5; ctx.setLineDash([4, 6]);
     ctx.beginPath(); ctx.moveTo(aimX, curLvl != null ? holdY + FRUITS[curLvl].r : CLOUD_Y + 30); ctx.lineTo(aimX, FLOOR); ctx.stroke();
     ctx.restore();
   }
 
-  // フルーツ
   for (const b of Composite.allBodies(world)) {
     if (b.label !== 'fruit') continue;
     let s = 1;
@@ -638,7 +911,6 @@ function render(now, dt) {
     drawFruitAt(b.fruit, b.position.x, b.position.y, b.angle, s);
   }
 
-  // 合体リング（期限切れを先に除外してから描画し、負の半径・負の線幅を根絶）
   if (rings.length > 0) {
     ctx.save();
     const aliveRings = [];
@@ -658,7 +930,6 @@ function render(now, dt) {
     ctx.restore();
   }
 
-  // パーティクル（life >= max を先に除外し、circに負の半径が渡るIndexSizeErrorを完全防止）
   if (particles.length > 0) {
     ctx.save();
     const aliveParticles = [];
@@ -680,7 +951,6 @@ function render(now, dt) {
     ctx.restore();
   }
 
-  // スコアポップアップ
   if (popups.length > 0) {
     ctx.save();
     ctx.font = '900 22px "Hiragino Maru Gothic ProN", sans-serif';
@@ -701,10 +971,9 @@ function render(now, dt) {
     ctx.restore();
   }
 
-  // 箱の木枠・手持ちフルーツ・雲（常に確実に最前面に描画）
   drawFrame();
   if (curLvl != null && !over) drawFruitAt(curLvl, aimX, holdY, 0);
-  drawCloud(aimX - (curLvl != null ? FRUITS[curLvl].r * .2 : 0), CLOUD_Y, now);
+  drawCloud(getCloudX(), CLOUD_Y, now);
 }
 
 // ===== メインループ =====
@@ -713,7 +982,12 @@ function loop(now) {
   if (!Number.isFinite(now)) now = performance.now();
   const dt = Math.max(0, Math.min(50, now - last));
   last = now;
-  if (running && !over) {
+  if (running && !over && !rankOpen) {
+    // 雲10秒長押し判定（performance.nowで統一計測）
+    if (cloudHolding && !cloudTriggered && cloudHoldStart > 0 && performance.now() - cloudHoldStart >= CHERRY_HOLD_MS) {
+      cloudTriggered = true;
+      setCherryMode(!cherryMode);
+    }
     acc = Math.min(acc + dt, STEP * 4);
     while (acc >= STEP) {
       physicsNow = now;
@@ -732,7 +1006,7 @@ function loop(now) {
     if (overTimer > OVER_LIMIT) gameOver();
   }
   if (curLvl !== prevCur) { prevCur = curLvl; drawRing(); }
-  render(now, dt);
+  render(now, rankOpen ? 0 : dt);
   frameCount++;
 }
 
@@ -755,39 +1029,28 @@ requestAnimationFrame(safeLoop);
 window.__suika = {
   engine, FRUITS,
   makeFruit: (l, x, y) => makeFruit(l, x, y, performance.now() - 5000, false, performance.now()),
+  loadRanking,
   get score() { return score; },
   get over() { return over; },
+  get cherryMode() { return cherryMode; },
+  get cloudHolding() { return cloudHolding; },
+  get nextLvl() { return nextLvl; },
+  get curLvl() { return curLvl; },
   get frames() { return frameCount; },
   get particles() { return particles.length; },
+  getCloudScreenPos() {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: r.left + offX + getCloudX() * scale,
+      y: r.top + offY + CLOUD_Y * scale,
+    };
+  },
   ctx, canvas,
 };
 
-if (location.hash === '#autotest') {
-  // 実フレーム進行で連続合体・パーティクル消滅・ダブルスイカまで検証
-  $('startOverlay').classList.remove('show');
-  Audio.unlock();
-  reset();
-  running = true;
-  let wave = 0;
-  const timer = setInterval(() => {
-    if (wave < 10) {
-      const lvl = wave % 5;
-      const x = 90 + (wave % 4) * 80;
-      makeFruit(lvl, x, 220, performance.now(), true, -1);
-      makeFruit(lvl, x + 2, 265, performance.now(), true, -1);
-    } else if (wave === 10) {
-      // ダブルスイカ合体も検証
-      makeFruit(10, 150, 520, performance.now() - 5000, false, -1);
-      makeFruit(10, 270, 520, performance.now() - 5000, false, -1);
-    } else {
-      clearInterval(timer);
-      setTimeout(() => {
-        console.log('AUTOTEST_DONE score=' + score + ' frames=' + frameCount + ' particles=' + particles.length + ' over=' + over);
-      }, 1200);
-    }
-    wave++;
-  }, 180);
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then(reg => { reg.update().catch(() => {}); })
+    .catch(() => {});
 }
-
-if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
