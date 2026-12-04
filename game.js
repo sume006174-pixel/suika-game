@@ -1411,12 +1411,7 @@ function loop(now) {
         setCherryMode(!cherryMode);
       } else if (ringHold.type === 'peach' && elapsed >= SHAKE_HOLD_MS) {
         ringHold.triggered = true;
-        if (godShakeUsed) {
-          showToast('🍑 神シェイクはこのゲームで使用済みです');
-          Audio.denied();
-        } else {
-          startGodShake();
-        }
+        startGodShake();
       }
     }
 
