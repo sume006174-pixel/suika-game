@@ -61,10 +61,12 @@ let players = []; // [{ id, name, lastSeen, score, fill, alive, finished, outOrd
 let finishedMatchIds = new Set();
 
 let es = null;
+let bc = null;
 let seenIds = new Set();
 let sendQueue = [];
 let sending = false;
 let lastPostAt = 0;
+let lastJoinSentAt = 0;
 
 let sendDrainTimer = null;
 let connectWatchdogTimer = null;
@@ -147,6 +149,11 @@ function resetMultiplayerConnection(sendLeave = false) {
     try { es.close(); } catch (_) {}
     es = null;
   }
+  if (bc) {
+    bc.onmessage = null;
+    try { bc.close(); } catch (_) {}
+    bc = null;
+  }
 
   sendDrainTimer = clearTimer(sendDrainTimer);
   connectWatchdogTimer = clearTimer(connectWatchdogTimer);
@@ -165,6 +172,7 @@ function resetMultiplayerConnection(sendLeave = false) {
   sendQueue = [];
   sending = false;
   lastPostAt = 0;
+  lastJoinSentAt = 0;
   seenIds.clear();
   finishedMatchIds.clear();
 
@@ -237,21 +245,36 @@ function drainSendQueue() {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const abortTid = ctrl ? setTimeout(() => ctrl.abort(), POST_TIMEOUT_MS) : null;
 
+  const bodyStr = JSON.stringify(item.payload);
+  // 同一ブラウザ内の別タブ間にもntfy.shと同一エンベロープ形式でミラー配信（重複はseenIdsで除外）
+  if (bc) {
+    try {
+      bc.postMessage(JSON.stringify({
+        event: 'message',
+        id: 'bc_' + item.payload.mid,
+        message: bodyStr,
+      }));
+    } catch (_) {}
+  }
+
   fetch(NTFY_BASE, Object.assign({
     method: 'POST',
     mode: 'cors',
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    body: JSON.stringify(item.payload),
+    body: bodyStr,
   }, ctrl ? { signal: ctrl.signal } : {})).then(res => {
     if (gen !== connGen) return;
     if (res.status === 429) {
+      console.warn('[SuikaMulti] POST 429 rate-limited:', item.payload.t);
       if (item.payload.t !== 'STATE') sendQueue.unshift(item);
       lastPostAt = Date.now() + 2500;
-    } else if (!res.ok && item.onFail) {
-      item.onFail();
+    } else if (!res.ok) {
+      console.warn('[SuikaMulti] POST error:', res.status, item.payload.t);
+      if (item.onFail) item.onFail();
     }
-  }).catch(() => {
+  }).catch(err => {
     if (gen !== connGen) return;
+    console.warn('[SuikaMulti] POST failed:', item.payload.t, err && err.name ? err.name : err);
     if (item.onFail) item.onFail();
   }).finally(() => {
     if (abortTid) clearTimeout(abortTid);
@@ -285,10 +308,47 @@ function triggerAutoReset() {
   }, AUTO_RESET_DELAY_MS);
 }
 
+function handleSseData(rawData) {
+  lastSseActivityAt = Date.now();
+  try {
+    const outer = JSON.parse(rawData);
+    if (!outer || outer.event !== 'message' || typeof outer.message !== 'string') return;
+    if (outer.id) {
+      if (seenIds.has(outer.id)) return;
+      seenIds.add(outer.id);
+      if (seenIds.size > 300) {
+        const first = seenIds.values().next().value;
+        seenIds.delete(first);
+      }
+    }
+    const msg = JSON.parse(outer.message);
+    if (!msg || !msg.t) return;
+    if (msg.mid) {
+      if (seenIds.has(msg.mid)) return;
+      seenIds.add(msg.mid);
+    }
+    handleMessage(msg);
+  } catch (err) {
+    console.warn('[SuikaMulti] Message parse error:', err);
+  }
+}
+
+function ensureLocalChannel(gen) {
+  if (bc || typeof BroadcastChannel === 'undefined') return;
+  try {
+    bc = new BroadcastChannel(NTFY_TOPIC);
+    bc.onmessage = ev => {
+      if (gen !== connGen || !active) return;
+      if (typeof ev.data === 'string') handleSseData(ev.data);
+    };
+  } catch (_) {}
+}
+
 // ===== リアルタイムSSE接続（sinceなし） =====
 function openRealtimeSSE(isMatchReconnect = false) {
   if (!active) return;
   const gen = connGen;
+  ensureLocalChannel(gen);
 
   if (es) {
     es.onopen = es.onmessage = es.onerror = null;
@@ -298,22 +358,29 @@ function openRealtimeSSE(isMatchReconnect = false) {
 
   connectWatchdogTimer = clearTimer(connectWatchdogTimer);
   if (!isMatchReconnect) {
-    hooks.onConnChange(
-      'connecting',
-      myRole === 'guest' ? '🔍 ホストの部屋を探しています…' : '🟡 部屋を準備中...'
-    );
+    if (phase === 'lobby' && myRole === 'host') {
+      hooks.onConnChange('ok', '🟢 部屋を公開中');
+      broadcastRoomState();
+      startHostBroadcastTimer();
+    } else if (phase === 'lobby' && myRole === 'guest') {
+      hooks.onConnChange('connecting', '🔍 ホストの部屋を探しています…');
+      sendJoinRequest();
+      startGuestJoinTimer();
+    } else {
+      hooks.onConnChange('connecting', '🟡 接続中...');
+    }
+    // 接続失敗時でもclientIdやplayersを壊さない（SSEのみ安全に再接続）
     connectWatchdogTimer = setTimeout(() => {
       connectWatchdogTimer = null;
       if (gen !== connGen || !active) return;
-      if (phase === 'lobby') triggerAutoReset();
+      if (!es || es.readyState !== 1) scheduleMatchSSEReconnect(gen);
     }, CONNECT_TIMEOUT_MS);
   }
 
   try {
     es = new EventSource(SSE_URL);
   } catch (_) {
-    if (phase === 'lobby') triggerAutoReset();
-    else scheduleMatchSSEReconnect(gen);
+    scheduleMatchSSEReconnect(gen);
     return;
   }
 
@@ -353,42 +420,22 @@ function openRealtimeSSE(isMatchReconnect = false) {
 
   es.onmessage = ev => {
     if (gen !== connGen || !active) return;
-    lastSseActivityAt = Date.now();
-    try {
-      const outer = JSON.parse(ev.data);
-      if (!outer || outer.event !== 'message' || typeof outer.message !== 'string') return;
-      if (outer.id) {
-        if (seenIds.has(outer.id)) return;
-        seenIds.add(outer.id);
-        if (seenIds.size > 300) {
-          const first = seenIds.values().next().value;
-          seenIds.delete(first);
-        }
-      }
-      const msg = JSON.parse(outer.message);
-      if (!msg || !msg.t) return;
-      if (msg.mid) {
-        if (seenIds.has(msg.mid)) return;
-        seenIds.add(msg.mid);
-      }
-      handleMessage(msg);
-    } catch (_) {}
+    handleSseData(ev.data);
   };
 
   es.onerror = () => {
     if (gen !== connGen || !active) return;
-    if (phase === 'lobby') {
-      triggerAutoReset();
-    } else if (phase === 'playing' || phase === 'result') {
-      hooks.onConnChange('reconnecting', '🟡 再接続中...');
-      // iOS Safari等で半死状態(readyState 0/2)のまま固まるのを防ぐため確実に閉じ直して再接続
-      if (es) {
-        es.onopen = es.onmessage = es.onerror = null;
-        try { es.close(); } catch (_) {}
-        es = null;
-      }
-      scheduleMatchSSEReconnect(gen);
+    console.warn('[SuikaMulti] SSE error in phase:', phase);
+    // 重要：ロビー中でもclientIdやplayersを破棄するtriggerAutoResetは呼ばず、SSEだけを安全に張り直す
+    if (es) {
+      es.onopen = es.onmessage = es.onerror = null;
+      try { es.close(); } catch (_) {}
+      es = null;
     }
+    if (phase === 'playing' || phase === 'result') {
+      hooks.onConnChange('reconnecting', '🟡 再接続中...');
+    }
+    scheduleMatchSSEReconnect(gen);
   };
 }
 
@@ -396,9 +443,9 @@ function scheduleMatchSSEReconnect(gen) {
   if (matchReconnectTimer || gen !== connGen || !active) return;
   matchReconnectTimer = setTimeout(() => {
     matchReconnectTimer = null;
-    if (gen !== connGen || !active || (phase !== 'playing' && phase !== 'result')) return;
+    if (gen !== connGen || !active) return;
     openRealtimeSSE(true);
-  }, 2000);
+  }, 2500);
 }
 
 function sendMyFinishNow() {
@@ -428,10 +475,13 @@ function startFinishResendTimer() {
 }
 
 // ===== 明示ロール方式（ホスト：4秒ごとにROOM_STATE配信 / 参加者：合流まで2.5秒ごとにJOIN再送） =====
-function sendJoinRequest(targetHostId = null) {
+function sendJoinRequest(targetHostId = null, force = false) {
   if (!active || phase !== 'lobby' || myRole !== 'guest') return;
+  const now = Date.now();
+  if (!force && now - lastJoinSentAt < 1000) return;
+  lastJoinSentAt = now;
   const payload = { t: 'JOIN', clientId, name: myName };
-  if (targetHostId) payload.targetHost = targetHostId;
+  if (targetHostId || hostId) payload.hostId = targetHostId || hostId;
   enqueueSend(payload);
 }
 
@@ -555,7 +605,7 @@ function handleMessage(msg) {
     if (msg.t === 'JOIN' || msg.t === 'HELLO') {
       const senderId = msg.clientId || msg.id;
       if (!senderId || senderId === clientId) return;
-      if (msg.t === 'JOIN' && msg.targetHost && msg.targetHost !== clientId) return;
+      // ホストはhostId/targetHostの不一致で絶対に弾かず、届いたJOINをすべて受け入れて即ROOM_STATEを返信
       if (myRole === 'host') {
         upsertPlayer(senderId, msg.name, now);
         broadcastRoomState();
