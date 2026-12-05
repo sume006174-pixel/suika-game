@@ -1386,6 +1386,14 @@ function renderOpponentsBar(opponents) {
 
 function renderLobby(snap) {
   if (!snap) return;
+
+  const banner = $('lobbyRoleBanner');
+  if (banner) {
+    banner.textContent = snap.isHost ? '👑 あなたはホストです' : '🙋 あなたは参加者です';
+    banner.classList.toggle('host', !!snap.isHost);
+    banner.classList.toggle('guest', !snap.isHost);
+  }
+
   const cnt = $('lobbyCount');
   if (cnt) cnt.textContent = String(snap.players.length);
 
@@ -1397,7 +1405,13 @@ function renderLobby(snap) {
       const li = document.createElement('li');
       li.className = 'lobby-player' + (p ? (p.isMe ? ' me' : '') : ' empty');
       const nm = document.createElement('span');
-      nm.textContent = p ? p.name : '待機中...';
+      if (p) {
+        nm.textContent = p.name;
+      } else if (!snap.isHost && !snap.joinedRoom && i === 1) {
+        nm.textContent = '🔍 ホストの部屋を探しています…';
+      } else {
+        nm.textContent = '待機中...';
+      }
       li.appendChild(nm);
       if (p) {
         const badges = document.createElement('span');
@@ -1428,9 +1442,15 @@ function renderLobby(snap) {
   const startBtn = $('btnMatchStart');
   if (startBtn) {
     startBtn.disabled = !snap.canStart;
-    if (!snap.isHost) startBtn.textContent = 'ホストの開始を待っています...';
-    else if (snap.players.length < 2) startBtn.textContent = '2人以上集まると開始できます';
-    else startBtn.textContent = `対戦スタート！（${snap.players.length}人）`;
+    if (!snap.isHost) {
+      startBtn.textContent = snap.joinedRoom
+        ? 'ホストの開始を待っています...'
+        : '🔍 ホストの部屋を探しています…';
+    } else if (snap.players.length < 2) {
+      startBtn.textContent = '2人以上集まると開始できます';
+    } else {
+      startBtn.textContent = `対戦スタート！（${snap.players.length}人）`;
+    }
   }
 }
 
@@ -1656,6 +1676,7 @@ function returnToTitle() {
   gameMode = 'solo';
   running = false;
   over = false;
+  $('roleOverlay').classList.remove('show');
   $('lobbyOverlay').classList.remove('show');
   $('resultOverlay').classList.remove('show');
   $('overOverlay').classList.remove('show');
@@ -1699,6 +1720,7 @@ if (window.SuikaMulti) {
       hideWaitingOverlay();
       if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
       if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
+      $('roleOverlay').classList.remove('show');
       $('lobbyOverlay').classList.remove('show');
       $('resultOverlay').classList.remove('show');
       $('overOverlay').classList.remove('show');
@@ -1757,12 +1779,26 @@ $('btnStart').onclick = () => {
   reset();
 };
 $('btnMulti').onclick = () => {
-  const nick = $('nickStart') ? saveNickname($('nickStart').value) : getNickname();
+  if ($('nickStart')) saveNickname($('nickStart').value);
   Audio.unlock();
   $('startOverlay').classList.remove('show');
-  $('lobbyOverlay').classList.add('show');
-  if (window.SuikaMulti) SuikaMulti.enterLobby(nick);
+  $('roleOverlay').classList.add('show');
 };
+$('btnRoleHost').onclick = () => {
+  const nick = $('nickStart') ? saveNickname($('nickStart').value) : getNickname();
+  Audio.unlock();
+  $('roleOverlay').classList.remove('show');
+  $('lobbyOverlay').classList.add('show');
+  if (window.SuikaMulti) SuikaMulti.enterAsHost(nick);
+};
+$('btnRoleGuest').onclick = () => {
+  const nick = $('nickStart') ? saveNickname($('nickStart').value) : getNickname();
+  Audio.unlock();
+  $('roleOverlay').classList.remove('show');
+  $('lobbyOverlay').classList.add('show');
+  if (window.SuikaMulti) SuikaMulti.enterAsGuest(nick);
+};
+$('btnRoleBack').onclick = returnToTitle;
 document.querySelectorAll('#ruleTabs .rule-tab').forEach(btn => {
   btn.onclick = () => {
     Audio.unlock();

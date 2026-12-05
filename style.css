@@ -285,13 +285,43 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .bigbtn.compact { margin-top: 12px; font-size: 17px; padding: 9px 32px; }
 .bigbtn:not(:disabled):active { transform: translateY(3px); box-shadow: 0 2px 0 #b44a17; }
 
-/* ===== ロビー画面 ===== */
-.lobby-card { padding: 18px 16px 16px; text-align: left; }
+/* ===== 役割選択 & ロビー画面 ===== */
+.role-card { padding: 20px 18px 18px; }
+.role-card h2 { font-size: 20px; color: #257239; margin-bottom: 8px; }
+.role-card p { font-size: 13px; margin-bottom: 14px; }
+.role-btns { display: flex; flex-direction: column; gap: 10px; }
+.bigbtn.role-choice {
+  margin-top: 0; width: 100%; padding: 12px 14px; border-radius: 18px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+}
+.bigbtn.hostbtn {
+  background: linear-gradient(#ffae38, #e67617);
+  box-shadow: 0 5px 0 #b04e09;
+}
+.bigbtn.hostbtn:active { transform: translateY(3px); box-shadow: 0 2px 0 #b04e09; }
+.rc-title { font-size: 17px; font-weight: 900; line-height: 1.2; }
+.rc-sub { font-size: 11px; font-weight: 800; opacity: .92; line-height: 1.2; }
+
+.lobby-card { padding: 16px 16px 16px; text-align: left; }
+.role-banner {
+  text-align: center; font-size: 14px; font-weight: 900;
+  padding: 7px 12px; border-radius: 12px; margin-bottom: 10px;
+  letter-spacing: .02em;
+}
+.role-banner.host {
+  background: linear-gradient(90deg, #fff1ba, #ffe184);
+  border: 2px solid #dfa020; color: #7a4700;
+}
+.role-banner.guest {
+  background: linear-gradient(90deg, #dff6e5, #c8efd2);
+  border: 2px solid #48a862; color: #195e2c;
+}
 .lobby-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
-.lobby-head h2 { margin-bottom: 0; font-size: 19px; white-space: nowrap; }
+.lobby-head h2 { margin-bottom: 0; font-size: 18px; white-space: nowrap; }
 .conn-pill {
   font-size: 10.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
-  background: #fff0c2; border: 1.5px solid #e6a832; color: #9c5b00; white-space: nowrap;
+  background: #fff0c2; border: 1.5px solid #e6a832; color: #9c5b00;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .conn-pill.ok { background: #e3f7e8; border-color: #6ab97d; color: #257239; }
 .conn-pill.resetting { background: #ffe9e4; border-color: #e26d5a; color: #b42c1a; }

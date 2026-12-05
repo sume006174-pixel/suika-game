@@ -9,10 +9,10 @@ const SSE_URL = NTFY_BASE + '/sse';
 
 const MAX_PLAYERS = 4;
 const CONNECT_TIMEOUT_MS = 5000;      // 5秒以上接続が開かなければ自動クリーンリセット
-const HELLO_WAIT_MS = 2500;           // HELLO送信後2.5秒返事がなければ新ホスト開設
-const JOIN_VERIFY_MS = 5000;          // JOIN送信後5秒以内に合流できなければ自動リセット
+const HOST_BROADCAST_MS = 4000;       // ホスト待機中：4秒ごとにROOM_STATEを定期配信
+const GUEST_JOIN_RESEND_MS = 2500;    // 参加者待機中：合流まで2.5秒ごとにJOINを自動再送
 const AUTO_RESET_DELAY_MS = 1500;     // 自動リセット後の再接続待機時間（1.5秒）
-const HEARTBEAT_MS = 20000;           // 20秒ごとのホスト生存確認
+const HEARTBEAT_MS = 20000;           // 20秒ごとの参加者の生存確認（PING）
 const STATE_SYNC_MS = 2500;           // スコア＆詰まり度は2.5秒ごと・変化時のみ送信
 const FINISH_RESEND_MS = 3000;        // 終了確定後は結果受信まで3秒ごとにPLAYER_FINISHを再送
 const MATCH_RESULT_RETRY_MS = 1500;   // ホストはMATCH_RESULTを1.5秒後に1回念押し再送
@@ -51,6 +51,8 @@ let connGen = 0;
 
 let active = false;
 let phase = 'idle'; // 'idle' | 'lobby' | 'playing' | 'result'
+let myRole = 'guest'; // 'host' | 'guest'（明示選択・参加者は絶対にホスト昇格しない）
+let joinedRoom = false;
 let hostId = null;
 let selectedRule = 'original';
 let matchId = null;
@@ -66,8 +68,8 @@ let lastPostAt = 0;
 
 let sendDrainTimer = null;
 let connectWatchdogTimer = null;
-let helloWaitTimer = null;
-let joinVerifyTimer = null;
+let hostBroadcastTimer = null;
+let guestJoinTimer = null;
 let autoResetTimer = null;
 let matchReconnectTimer = null;
 let heartbeatTimer = null;
@@ -104,6 +106,7 @@ function getMe() {
 }
 
 function isHost() {
+  if (phase === 'lobby') return myRole === 'host';
   return hostId !== null && hostId === clientId;
 }
 
@@ -147,8 +150,8 @@ function resetMultiplayerConnection(sendLeave = false) {
 
   sendDrainTimer = clearTimer(sendDrainTimer);
   connectWatchdogTimer = clearTimer(connectWatchdogTimer);
-  helloWaitTimer = clearTimer(helloWaitTimer);
-  joinVerifyTimer = clearTimer(joinVerifyTimer);
+  hostBroadcastTimer = clearTimer(hostBroadcastTimer, true);
+  guestJoinTimer = clearTimer(guestJoinTimer, true);
   autoResetTimer = clearTimer(autoResetTimer);
   matchReconnectTimer = clearTimer(matchReconnectTimer);
   matchResultRetryTimer = clearTimer(matchResultRetryTimer);
@@ -167,6 +170,7 @@ function resetMultiplayerConnection(sendLeave = false) {
 
   active = false;
   phase = 'idle';
+  joinedRoom = false;
   hostId = null;
   matchId = null;
   outSeq = 0;
@@ -191,7 +195,13 @@ function enqueueSend(obj, onFail) {
     ts: Date.now(),
   }, obj);
 
-  if (payload.t === 'STATE' || payload.t === 'PLAYER_FINISH' || payload.t === 'MATCH_RESULT') {
+  if (
+    payload.t === 'STATE' ||
+    payload.t === 'PLAYER_FINISH' ||
+    payload.t === 'MATCH_RESULT' ||
+    payload.t === 'JOIN' ||
+    payload.t === 'ROOM_STATE'
+  ) {
     const idx = sendQueue.findIndex(q => q.payload.t === payload.t);
     if (idx !== -1) sendQueue[idx] = { payload, gen, onFail };
     else sendQueue.push({ payload, gen, onFail });
@@ -256,20 +266,22 @@ function drainSendQueue() {
   });
 }
 
-// ===== 自動クリーンリセット＆再接続 =====
+// ===== 自動クリーンリセット＆再接続（元の役割を維持） =====
 function triggerAutoReset() {
   if (autoResetTimer) return;
   const savedName = myName;
   const savedRule = selectedRule;
+  const savedRole = myRole;
 
   resetMultiplayerConnection(false);
   selectedRule = savedRule;
+  myRole = savedRole;
   hooks.onConnChange('resetting', '🔄 通信をリセットして再接続中...');
   hooks.onLobbyChange(getLobbySnapshot());
 
   autoResetTimer = setTimeout(() => {
     autoResetTimer = null;
-    enterLobby(savedName);
+    enterLobby(savedName, savedRole);
   }, AUTO_RESET_DELAY_MS);
 }
 
@@ -286,7 +298,10 @@ function openRealtimeSSE(isMatchReconnect = false) {
 
   connectWatchdogTimer = clearTimer(connectWatchdogTimer);
   if (!isMatchReconnect) {
-    hooks.onConnChange('connecting', '🟡 接続中...');
+    hooks.onConnChange(
+      'connecting',
+      myRole === 'guest' ? '🔍 ホストの部屋を探しています…' : '🟡 部屋を準備中...'
+    );
     connectWatchdogTimer = setTimeout(() => {
       connectWatchdogTimer = null;
       if (gen !== connGen || !active) return;
@@ -308,8 +323,20 @@ function openRealtimeSSE(isMatchReconnect = false) {
     lastSseActivityAt = Date.now();
 
     if (phase === 'lobby') {
-      hooks.onConnChange('ok', '🟢 接続中');
-      startHelloDiscovery(gen);
+      if (myRole === 'host') {
+        hooks.onConnChange('ok', '🟢 部屋を公開中');
+        broadcastRoomState();
+        startHostBroadcastTimer();
+      } else {
+        if (joinedRoom) {
+          hooks.onConnChange('ok', '🟢 参加完了！ホストの開始を待っています');
+        } else {
+          hooks.onConnChange('connecting', '🔍 ホストの部屋を探しています…');
+          sendJoinRequest();
+          startGuestJoinTimer();
+        }
+      }
+      hooks.onLobbyChange(getLobbySnapshot());
     } else {
       hooks.onConnChange('ok', '🟢 接続中');
       // 待機中に再接続が完了したら、即座に自分の確定終了情報を再送
@@ -400,40 +427,47 @@ function startFinishResendTimer() {
   }, FINISH_RESEND_MS);
 }
 
-// ===== リアルタイム呼びかけ（HELLO → 2.5秒待機 → 新ホスト開設） =====
-function startHelloDiscovery(gen) {
-  helloWaitTimer = clearTimer(helloWaitTimer);
-  joinVerifyTimer = clearTimer(joinVerifyTimer);
-
-  enqueueSend(
-    { t: 'HELLO', clientId, name: myName },
-    () => { if (gen === connGen && phase === 'lobby') triggerAutoReset(); }
-  );
-
-  helloWaitTimer = setTimeout(() => {
-    helloWaitTimer = null;
-    if (gen !== connGen || !active || phase !== 'lobby') return;
-    if (!hostId) {
-      hostId = clientId;
-      broadcastRoomState();
-      hooks.onLobbyChange(getLobbySnapshot());
-    }
-  }, HELLO_WAIT_MS);
+// ===== 明示ロール方式（ホスト：4秒ごとにROOM_STATE配信 / 参加者：合流まで2.5秒ごとにJOIN再送） =====
+function sendJoinRequest(targetHostId = null) {
+  if (!active || phase !== 'lobby' || myRole !== 'guest') return;
+  const payload = { t: 'JOIN', clientId, name: myName };
+  if (targetHostId) payload.targetHost = targetHostId;
+  enqueueSend(payload);
 }
 
-function startJoinVerifyTimer() {
-  joinVerifyTimer = clearTimer(joinVerifyTimer);
+function startHostBroadcastTimer() {
+  hostBroadcastTimer = clearTimer(hostBroadcastTimer, true);
+  if (myRole !== 'host') return;
   const gen = connGen;
-  joinVerifyTimer = setTimeout(() => {
-    joinVerifyTimer = null;
-    if (gen !== connGen || !active || phase !== 'lobby') return;
-    if (!isHost() && (!hostId || !players.some(p => p.id === clientId))) {
-      triggerAutoReset();
+  hostBroadcastTimer = setInterval(() => {
+    if (gen !== connGen || !active || phase !== 'lobby' || myRole !== 'host') {
+      hostBroadcastTimer = clearTimer(hostBroadcastTimer, true);
+      return;
     }
-  }, JOIN_VERIFY_MS);
+    const sseBroken = !es || es.readyState !== 1;
+    const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 20000);
+    if (sseBroken || sseStale) openRealtimeSSE(true);
+    broadcastRoomState();
+  }, HOST_BROADCAST_MS);
 }
 
-// ===== プレイヤー管理 & 複数ホスト自動統合 =====
+function startGuestJoinTimer() {
+  guestJoinTimer = clearTimer(guestJoinTimer, true);
+  if (myRole !== 'guest' || joinedRoom) return;
+  const gen = connGen;
+  guestJoinTimer = setInterval(() => {
+    if (gen !== connGen || !active || phase !== 'lobby' || myRole !== 'guest' || joinedRoom) {
+      guestJoinTimer = clearTimer(guestJoinTimer, true);
+      return;
+    }
+    const sseBroken = !es || es.readyState !== 1;
+    const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 15000);
+    if (sseBroken || sseStale) openRealtimeSSE(true);
+    sendJoinRequest();
+  }, GUEST_JOIN_RESEND_MS);
+}
+
+// ===== プレイヤー管理（自動ホスト昇格は完全廃止） =====
 function upsertPlayer(id, name, now = Date.now()) {
   if (!id) return null;
   let p = players.find(x => x.id === id);
@@ -451,6 +485,7 @@ function upsertPlayer(id, name, now = Date.now()) {
     fill: 0,
     alive: true,
     finished: false,
+    finishedAt: 0,
     outOrder: 0,
     reason: '',
   };
@@ -459,7 +494,7 @@ function upsertPlayer(id, name, now = Date.now()) {
 }
 
 function broadcastRoomState() {
-  if (!isHost() || phase !== 'lobby') return;
+  if (myRole !== 'host' || phase !== 'lobby') return;
   enqueueSend({
     t: 'ROOM_STATE',
     hostId: clientId,
@@ -469,6 +504,7 @@ function broadcastRoomState() {
 }
 
 function applyRoomStateAsGuest(msg, now) {
+  if (myRole !== 'guest') return;
   hostId = msg.hostId;
   if (msg.rule && RULES[msg.rule]) selectedRule = msg.rule;
 
@@ -485,6 +521,7 @@ function applyRoomStateAsGuest(msg, now) {
       fill: prev ? prev.fill : 0,
       alive: true,
       finished: false,
+      finishedAt: 0,
       outOrder: 0,
       reason: '',
     });
@@ -492,23 +529,22 @@ function applyRoomStateAsGuest(msg, now) {
 
   const confirmedMe = nextList.some(x => x.id === clientId);
   if (confirmedMe) {
-    joinVerifyTimer = clearTimer(joinVerifyTimer);
+    joinedRoom = true;
+    guestJoinTimer = clearTimer(guestJoinTimer, true);
     players = nextList.slice(0, MAX_PLAYERS);
+    hooks.onConnChange('ok', '🟢 参加完了！ホストの開始を待っています');
   } else {
+    joinedRoom = false;
     players = nextList.slice(0, MAX_PLAYERS);
-    if (players.length < MAX_PLAYERS) {
-      enqueueSend({ t: 'JOIN', clientId, name: myName, targetHost: hostId });
-      startJoinVerifyTimer();
+    if (players.length >= MAX_PLAYERS) {
+      hooks.onConnChange('connecting', '⚠️ 満員です（4/4人）空きを待機中…');
+    } else {
+      hooks.onConnChange('connecting', '🔍 ホストの部屋を探しています…');
+      sendJoinRequest(hostId);
     }
+    startGuestJoinTimer();
   }
   hooks.onLobbyChange(getLobbySnapshot());
-}
-
-function electHost() {
-  if (players.length === 0) return;
-  const sorted = players.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  hostId = sorted[0].id;
-  if (isHost() && phase === 'lobby') broadcastRoomState();
 }
 
 // ===== メッセージ受信ハンドラ =====
@@ -516,11 +552,11 @@ function handleMessage(msg) {
   const now = Date.now();
 
   if (phase === 'lobby') {
-    if (msg.t === 'HELLO' || msg.t === 'JOIN') {
+    if (msg.t === 'JOIN' || msg.t === 'HELLO') {
       const senderId = msg.clientId || msg.id;
       if (!senderId || senderId === clientId) return;
       if (msg.t === 'JOIN' && msg.targetHost && msg.targetHost !== clientId) return;
-      if (isHost()) {
+      if (myRole === 'host') {
         upsertPlayer(senderId, msg.name, now);
         broadcastRoomState();
         hooks.onLobbyChange(getLobbySnapshot());
@@ -530,23 +566,8 @@ function handleMessage(msg) {
 
     if (msg.t === 'ROOM_STATE') {
       if (!msg.hostId || msg.hostId === clientId) return;
-      helloWaitTimer = clearTimer(helloWaitTimer);
-
-      if (isHost()) {
-        if (msg.hostId < clientId) {
-          hostId = msg.hostId;
-          applyRoomStateAsGuest(msg, now);
-          if (!players.some(p => p.id === clientId)) {
-            enqueueSend({ t: 'JOIN', clientId, name: myName, targetHost: msg.hostId });
-            startJoinVerifyTimer();
-          }
-        } else {
-          const incoming = Array.isArray(msg.players) ? msg.players : [];
-          incoming.forEach(p => upsertPlayer(p.id, p.name, now));
-          broadcastRoomState();
-          hooks.onLobbyChange(getLobbySnapshot());
-        }
-      } else {
+      // 参加者のみホストのROOM_STATEを反映（ホストは他ホストのROOM_STATEで勝手に降格しない）
+      if (myRole === 'guest') {
         applyRoomStateAsGuest(msg, now);
       }
       return;
@@ -562,10 +583,38 @@ function handleMessage(msg) {
     if (msg.t === 'LEAVE') {
       const senderId = msg.clientId || msg.id;
       if (!senderId || senderId === clientId) return;
-      players = players.filter(x => x.id !== senderId);
-      if (hostId === senderId) electHost();
-      else if (isHost()) broadcastRoomState();
-      hooks.onLobbyChange(getLobbySnapshot());
+      if (myRole === 'host') {
+        const before = players.length;
+        players = players.filter(x => x.id !== senderId);
+        if (players.length !== before) {
+          broadcastRoomState();
+          hooks.onLobbyChange(getLobbySnapshot());
+        }
+      } else {
+        // 参加者はホストが抜けても絶対にホスト昇格せず、再度ホスト探しに戻る
+        if (hostId === senderId) {
+          joinedRoom = false;
+          hostId = null;
+          players = [{
+            id: clientId,
+            name: myName,
+            lastSeen: now,
+            score: 0,
+            fill: 0,
+            alive: true,
+            finished: false,
+            finishedAt: 0,
+            outOrder: 0,
+            reason: '',
+          }];
+          hooks.onConnChange('connecting', '🔍 ホストの部屋を探しています…');
+          sendJoinRequest();
+          startGuestJoinTimer();
+        } else {
+          players = players.filter(x => x.id !== senderId);
+        }
+        hooks.onLobbyChange(getLobbySnapshot());
+      }
       return;
     }
 
@@ -694,8 +743,8 @@ function handleMessage(msg) {
 
 // ===== 対戦進行・全員の最終スコア確定同期 =====
 function beginMatch(msg) {
-  helloWaitTimer = clearTimer(helloWaitTimer);
-  joinVerifyTimer = clearTimer(joinVerifyTimer);
+  hostBroadcastTimer = clearTimer(hostBroadcastTimer, true);
+  guestJoinTimer = clearTimer(guestJoinTimer, true);
   resultFallbackTimer = clearTimer(resultFallbackTimer);
   timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
   matchResultRetryTimer = clearTimer(matchResultRetryTimer);
@@ -890,21 +939,47 @@ function startLobbyTimers() {
   pruneTimer = clearTimer(pruneTimer, true);
   const gen = connGen;
 
+  // 参加者は合流済みなら20秒ごとにPING送信してホストからのタイムアウト除去を防ぐ
   heartbeatTimer = setInterval(() => {
     if (gen !== connGen || !active || phase !== 'lobby') return;
-    if (isHost()) broadcastRoomState();
-    else if (hostId) enqueueSend({ t: 'PING', clientId });
+    if (myRole === 'guest' && joinedRoom && hostId) {
+      enqueueSend({ t: 'PING', clientId });
+    }
   }, HEARTBEAT_MS);
 
   pruneTimer = setInterval(() => {
     if (gen !== connGen || !active || phase !== 'lobby') return;
     const now = Date.now();
-    const before = players.length;
-    players = players.filter(p => p.id === clientId || (now - p.lastSeen) < TIMEOUT_MS);
-    if (players.length !== before) {
-      if (!players.some(p => p.id === hostId)) electHost();
-      else if (isHost()) broadcastRoomState();
-      hooks.onLobbyChange(getLobbySnapshot());
+    if (myRole === 'host') {
+      const before = players.length;
+      players = players.filter(p => p.id === clientId || (now - p.lastSeen) < TIMEOUT_MS);
+      if (players.length !== before) {
+        broadcastRoomState();
+        hooks.onLobbyChange(getLobbySnapshot());
+      }
+    } else if (joinedRoom && hostId) {
+      const host = players.find(p => p.id === hostId);
+      if (host && (now - host.lastSeen) >= TIMEOUT_MS) {
+        // ホスト応答が途絶えても参加者は絶対にホスト昇格せず、再検索へ戻る
+        joinedRoom = false;
+        hostId = null;
+        players = [{
+          id: clientId,
+          name: myName,
+          lastSeen: now,
+          score: 0,
+          fill: 0,
+          alive: true,
+          finished: false,
+          finishedAt: 0,
+          outOrder: 0,
+          reason: '',
+        }];
+        hooks.onConnChange('connecting', '🔍 ホストの部屋を探しています…');
+        sendJoinRequest();
+        startGuestJoinTimer();
+        hooks.onLobbyChange(getLobbySnapshot());
+      }
     }
   }, 10000);
 }
@@ -931,23 +1006,28 @@ function getLobbySnapshot() {
   return {
     myId: clientId,
     hostId,
-    isHost: isHost(),
+    role: myRole,
+    isHost: myRole === 'host',
+    joinedRoom: myRole === 'host' ? true : joinedRoom,
     rule: selectedRule,
     ruleInfo: RULES[selectedRule],
     players: players.map(p => ({ id: p.id, name: p.name, isHost: p.id === hostId, isMe: p.id === clientId })),
-    canStart: isHost() && players.length >= 2 && players.length <= MAX_PLAYERS,
+    canStart: myRole === 'host' && players.length >= 2 && players.length <= MAX_PLAYERS,
   };
 }
 
-function enterLobby(name) {
+function enterLobby(name, role = 'guest') {
   const keepRule = selectedRule;
+  const targetRole = role === 'host' ? 'host' : 'guest';
   resetMultiplayerConnection(false);
   selectedRule = keepRule;
 
   myName = (name || 'ゲスト').trim().slice(0, 10) || 'ゲスト';
+  myRole = targetRole;
   active = true;
   phase = 'lobby';
-  hostId = null;
+  joinedRoom = targetRole === 'host';
+  hostId = targetRole === 'host' ? clientId : null;
   matchId = null;
   players = [{
     id: clientId,
@@ -957,6 +1037,7 @@ function enterLobby(name) {
     fill: 0,
     alive: true,
     finished: false,
+    finishedAt: 0,
     outOrder: 0,
     reason: '',
   }];
@@ -974,6 +1055,7 @@ window.SuikaMulti = {
   get myId() { return clientId; },
   get phase() { return phase; },
   get rule() { return selectedRule; },
+  get role() { return myRole; },
 
   init(cb) {
     hooks = Object.assign(hooks, cb || {});
@@ -981,29 +1063,33 @@ window.SuikaMulti = {
 
   resetMultiplayerConnection,
   enterLobby,
+  enterAsHost(name) { enterLobby(name, 'host'); },
+  enterAsGuest(name) { enterLobby(name, 'guest'); },
 
   manualReset(name) {
     const targetName = (name || myName || 'ゲスト').trim().slice(0, 10) || 'ゲスト';
     const keepRule = selectedRule;
+    const keepRole = myRole;
     resetMultiplayerConnection(true);
     selectedRule = keepRule;
+    myRole = keepRole;
     hooks.onConnChange('resetting', '🔄 通信をリセットして再接続中...');
     hooks.onLobbyChange(getLobbySnapshot());
     autoResetTimer = setTimeout(() => {
       autoResetTimer = null;
-      enterLobby(targetName);
+      enterLobby(targetName, keepRole);
     }, 350);
   },
 
   setRule(rule) {
-    if (!isHost() || phase !== 'lobby' || !RULES[rule]) return;
+    if (myRole !== 'host' || phase !== 'lobby' || !RULES[rule]) return;
     selectedRule = rule;
     broadcastRoomState();
     hooks.onLobbyChange(getLobbySnapshot());
   },
 
   requestStartMatch() {
-    if (!isHost() || phase !== 'lobby' || players.length < 2) return;
+    if (myRole !== 'host' || phase !== 'lobby' || players.length < 2) return;
     const mid = 'm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5);
     const startMsg = {
       t: 'START',
@@ -1130,12 +1216,15 @@ window.SuikaMulti = {
 
   returnToLobby(name) {
     if (name) myName = name.trim().slice(0, 10) || 'ゲスト';
+    const keepRole = myRole;
     if (!active || !es || es.readyState !== 1) {
-      enterLobby(myName);
+      enterLobby(myName, keepRole);
       return;
     }
     stateSyncTimer = clearTimer(stateSyncTimer, true);
     finishResendTimer = clearTimer(finishResendTimer, true);
+    hostBroadcastTimer = clearTimer(hostBroadcastTimer, true);
+    guestJoinTimer = clearTimer(guestJoinTimer, true);
     matchResultRetryTimer = clearTimer(matchResultRetryTimer);
     timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
     resultFallbackTimer = clearTimer(resultFallbackTimer);
@@ -1144,16 +1233,42 @@ window.SuikaMulti = {
     attackVictoryNotified = false;
     phase = 'lobby';
     matchId = null;
+
     const now = Date.now();
-    players.forEach(p => {
-      p.score = 0; p.fill = 0; p.alive = true; p.finished = false; p.finishedAt = 0; p.outOrder = 0; p.reason = ''; p.lastSeen = now;
-    });
-    if (!players.some(p => p.id === clientId)) {
-      players.push({ id: clientId, name: myName, lastSeen: now, score: 0, fill: 0, alive: true, finished: false, finishedAt: 0, outOrder: 0, reason: '' });
+    if (myRole === 'host') {
+      // ホストはそのままホストとしてロビー再開（4秒ごとROOM_STATE配信を再開）
+      hostId = clientId;
+      joinedRoom = true;
+      players.forEach(p => {
+        p.score = 0; p.fill = 0; p.alive = true; p.finished = false; p.finishedAt = 0; p.outOrder = 0; p.reason = ''; p.lastSeen = now;
+      });
+      if (!players.some(p => p.id === clientId)) {
+        players.push({ id: clientId, name: myName, lastSeen: now, score: 0, fill: 0, alive: true, finished: false, finishedAt: 0, outOrder: 0, reason: '' });
+      }
+      hooks.onConnChange('ok', '🟢 部屋を公開中');
+      broadcastRoomState();
+      startHostBroadcastTimer();
+    } else {
+      // 参加者はそのまま参加者として戻り、ホストのロビー再開を待って2.5秒ごとJOIN再送
+      joinedRoom = false;
+      hostId = null;
+      players = [{
+        id: clientId,
+        name: myName,
+        lastSeen: now,
+        score: 0,
+        fill: 0,
+        alive: true,
+        finished: false,
+        finishedAt: 0,
+        outOrder: 0,
+        reason: '',
+      }];
+      hooks.onConnChange('connecting', '🔍 ホストの部屋を探しています…');
+      sendJoinRequest();
+      startGuestJoinTimer();
     }
-    if (!players.some(p => p.id === hostId)) electHost();
-    if (isHost()) broadcastRoomState();
-    else enqueueSend({ t: 'HELLO', clientId, name: myName });
+    startLobbyTimers();
     hooks.onLobbyChange(getLobbySnapshot());
   },
 
@@ -1162,9 +1277,25 @@ window.SuikaMulti = {
   },
 };
 
-// 画面復帰・ネットワーク復帰時にSSEを即チェック＆終了済みならPLAYER_FINISHを即再送
+// 画面復帰・ネットワーク復帰時の自動リカバリ（ロビー中＆対戦中）
 function handleForegroundRecovery() {
-  if (!active || phase !== 'playing') return;
+  if (!active) return;
+  if (phase === 'lobby') {
+    const sseBroken = !es || es.readyState !== 1;
+    const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 15000);
+    if (sseBroken || sseStale) {
+      openRealtimeSSE(true);
+    }
+    if (myRole === 'host') {
+      broadcastRoomState();
+      startHostBroadcastTimer();
+    } else if (!joinedRoom) {
+      sendJoinRequest();
+      startGuestJoinTimer();
+    }
+    return;
+  }
+  if (phase !== 'playing') return;
   const sseBroken = !es || es.readyState !== 1;
   const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 12000);
   if (sseBroken || sseStale) {

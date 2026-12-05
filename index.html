@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <div id="app">
@@ -99,9 +99,29 @@
     </div>
   </div>
 
+  <!-- 対戦の役割選択（ホスト / 参加者） -->
+  <div id="roleOverlay" class="overlay">
+    <div class="card role-card">
+      <h2>👥 みんなで対戦（2〜4人）</h2>
+      <p>1人目が「部屋をつくる」、2〜4人目が「部屋に入る」を選んでね！<br><small class="confirm-note">※ルームコードは不要です</small></p>
+      <div class="role-btns">
+        <button id="btnRoleHost" class="bigbtn role-choice hostbtn" type="button">
+          <span class="rc-title">👑 部屋をつくる（ホスト）</span>
+          <span class="rc-sub">1人目が押す・ルールを決めて開始</span>
+        </button>
+        <button id="btnRoleGuest" class="bigbtn role-choice multibtn" type="button">
+          <span class="rc-title">🙋 部屋に入る（参加者）</span>
+          <span class="rc-sub">2〜4人目が押す・ホストの部屋へ自動合流</span>
+        </button>
+        <button id="btnRoleBack" class="subbtn" type="button">🏠 トップに戻る</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 対戦ロビー -->
   <div id="lobbyOverlay" class="overlay">
     <div class="card lobby-card">
+      <div id="lobbyRoleBanner" class="role-banner host">👑 あなたはホストです</div>
       <div class="lobby-head">
         <h2>👥 対戦ロビー</h2>
         <span id="lobbyStatus" class="conn-pill">接続中...</span>
@@ -117,13 +137,13 @@
           <button class="rule-tab" type="button" data-rule="timelimit">⏱ タイムリミット</button>
           <button class="rule-tab" type="button" data-rule="attack">⚡ アタック</button>
         </div>
-        <div id="ruleDesc" class="rule-desc">通常ルールでスコア勝負！全員終了または逆転不可で決着。</div>
+        <div id="ruleDesc" class="rule-desc">通常ルールでスコア勝負！全員終了で最終スコアが確定し、順位を決定。</div>
       </div>
       <div class="lobby-actions">
         <button id="btnMatchStart" class="bigbtn multibtn" type="button" disabled>2人以上集まると開始できます</button>
         <div class="lobby-subrow">
           <button id="btnLobbyReset" class="subbtn resetbtn" type="button">🔄 通信リセット</button>
-          <button id="btnLobbyBack" class="subbtn" type="button">タイトルへ戻る</button>
+          <button id="btnLobbyBack" class="subbtn" type="button">🏠 トップに戻る</button>
         </div>
       </div>
     </div>
@@ -251,7 +271,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=16"></script>
-<script src="game.js?v=16"></script>
+<script src="multi.js?v=17"></script>
+<script src="game.js?v=17"></script>
 </body>
 </html>
