@@ -4,13 +4,18 @@
 // スイカゲーム対戦専用の固定ランダム英数字トピック（ルームコード不要）
 const NTFY_TOPIC = 'suika_vs_8k4m9p2x7q3w5n1v';
 const NTFY_BASE = 'https://ntfy.sh/' + NTFY_TOPIC;
-const SSE_URL = NTFY_BASE + '/sse?since=60s';
+// 過去ログ（幽霊部屋）を一切拾わないよう since 指定なしのリアルタイム受信のみを使用
+const SSE_URL = NTFY_BASE + '/sse';
 
 const MAX_PLAYERS = 4;
-const HEARTBEAT_MS = 20000;  // 20秒ごとのホスト生存確認
-const STATE_SYNC_MS = 2500;  // スコア＆危険度は2.5秒ごと・変化時のみ送信
-const TIMEOUT_MS = 80000;    // 80秒の余裕あるタイムアウト（75秒以上）
-const POST_MIN_GAP = 350;    // 429対策：送信間隔の下限
+const CONNECT_TIMEOUT_MS = 5000; // 5秒以上接続が開かなければ自動クリーンリセット
+const HELLO_WAIT_MS = 2500;      // HELLO送信後2.5秒返事がなければ新ホスト開設
+const JOIN_VERIFY_MS = 5000;     // JOIN送信後5秒以内に合流できなければ自動リセット
+const AUTO_RESET_DELAY_MS = 1500;// 自動リセット後の再接続待機時間（1.5秒）
+const HEARTBEAT_MS = 20000;      // 20秒ごとのホスト生存確認
+const STATE_SYNC_MS = 2500;      // スコア＆詰まり度は2.5秒ごと・変化時のみ送信
+const TIMEOUT_MS = 80000;        // 80秒の余裕あるタイムアウト
+const POST_MIN_GAP = 350;        // 429対策：送信間隔の下限
 
 const RULES = {
   original: {
@@ -30,9 +35,15 @@ const RULES = {
   },
 };
 
-const myId = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+function makeClientId() {
+  // 辞書順比較が偏らないようランダム英数字を先頭に配置
+  const rand = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+  return 'c_' + rand + '_' + Date.now().toString(36);
+}
+
+let clientId = makeClientId();
 let myName = 'ゲスト';
-let myJoinedAt = Date.now();
+let connGen = 0; // 世代番号：古い接続・古いタイマーの割り込みを完全に遮断
 
 let active = false;
 let phase = 'idle'; // 'idle' | 'lobby' | 'playing' | 'result'
@@ -40,19 +51,22 @@ let hostId = null;
 let selectedRule = 'original';
 let matchId = null;
 let outSeq = 0;
-let players = []; // [{ id, name, joinedAt, lastSeen, score, fill, alive, outOrder }]
+let players = []; // [{ id, name, lastSeen, score, fill, alive, outOrder }]
 let finishedMatchIds = new Set();
 
-// SSE & 送信キュー（429対策＋自動再接続）
+// 通信・タイマーリソース（resetMultiplayerConnectionですべて確実に破棄）
 let es = null;
-let reconnectTimer = null;
-let reconnectDelay = 3000;
 let seenIds = new Set();
 let sendQueue = [];
 let sending = false;
 let lastPostAt = 0;
 
-let discoveryTimer = null;
+let sendDrainTimer = null;
+let connectWatchdogTimer = null;
+let helloWaitTimer = null;
+let joinVerifyTimer = null;
+let autoResetTimer = null;
+let matchReconnectTimer = null;
 let heartbeatTimer = null;
 let pruneTimer = null;
 let stateSyncTimer = null;
@@ -71,87 +85,222 @@ let hooks = {
   onMatchFinish: () => {},
 };
 
-function comparePriority(a, b) {
-  if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-  return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
-}
-
 function getMe() {
-  return players.find(p => p.id === myId) || null;
+  return players.find(p => p.id === clientId) || null;
 }
 
 function isHost() {
-  return hostId === myId;
+  return hostId !== null && hostId === clientId;
+}
+
+function clearTimer(id, isInterval = false) {
+  if (!id) return null;
+  if (isInterval) clearInterval(id);
+  else clearTimeout(id);
+  return null;
+}
+
+// ===== 完全クリーンリセット処理 =====
+function resetMultiplayerConnection(sendLeave = false) {
+  // 退室通知が必要な場合は破棄前に1回だけ非同期送信
+  if (sendLeave && active && clientId) {
+    try {
+      const leavePayload = JSON.stringify({
+        t: 'LEAVE',
+        matchId: matchId || null,
+        clientId,
+        mid: 'lv_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+        ts: Date.now(),
+      });
+      fetch(NTFY_BASE, {
+        method: 'POST',
+        mode: 'cors',
+        keepalive: true,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: leavePayload,
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  // 世代を進めて進行中のあらゆるコールバック・fetch結果を無効化
+  connGen++;
+
+  // EventSourceを確実にcloseして破棄
+  if (es) {
+    es.onopen = null;
+    es.onmessage = null;
+    es.onerror = null;
+    try { es.close(); } catch (_) {}
+    es = null;
+  }
+
+  // すべてのタイマーを完全にクリア
+  sendDrainTimer = clearTimer(sendDrainTimer);
+  connectWatchdogTimer = clearTimer(connectWatchdogTimer);
+  helloWaitTimer = clearTimer(helloWaitTimer);
+  joinVerifyTimer = clearTimer(joinVerifyTimer);
+  autoResetTimer = clearTimer(autoResetTimer);
+  matchReconnectTimer = clearTimer(matchReconnectTimer);
+  timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
+  heartbeatTimer = clearTimer(heartbeatTimer, true);
+  pruneTimer = clearTimer(pruneTimer, true);
+  stateSyncTimer = clearTimer(stateSyncTimer, true);
+
+  // 送信キュー・受信済みID・部屋データ・対戦状態をすべて初期化
+  sendQueue = [];
+  sending = false;
+  lastPostAt = 0;
+  seenIds.clear();
+  finishedMatchIds.clear();
+
+  active = false;
+  phase = 'idle';
+  hostId = null;
+  matchId = null;
+  outSeq = 0;
+  players = [];
+  pendingMyState = null;
+  lastSentState = { score: -1, fillBucket: -1, alive: true };
+
+  // 新しいランダムclientIdを採番し直す
+  clientId = makeClientId();
 }
 
 // ===== 429対策つき軽量JSON送信キュー =====
-function enqueueSend(obj) {
+function enqueueSend(obj, onFail) {
   if (!active) return;
+  const gen = connGen;
   const payload = Object.assign({
-    mid: myId.slice(-4) + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+    mid: clientId.slice(2, 6) + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
     ts: Date.now(),
   }, obj);
 
-  // stateメッセージは最新1件に集約して通信量を削減
-  if (payload.t === 'state') {
-    const idx = sendQueue.findIndex(q => q.t === 'state');
-    if (idx !== -1) sendQueue[idx] = payload;
-    else sendQueue.push(payload);
+  if (payload.t === 'STATE') {
+    const idx = sendQueue.findIndex(q => q.payload.t === 'STATE');
+    if (idx !== -1) sendQueue[idx] = { payload, gen, onFail };
+    else sendQueue.push({ payload, gen, onFail });
   } else {
-    sendQueue.push(payload);
+    sendQueue.push({ payload, gen, onFail });
   }
   drainSendQueue();
 }
 
 function drainSendQueue() {
-  if (sending || sendQueue.length === 0) return;
+  if (!active || sending || sendQueue.length === 0) return;
   const wait = Math.max(0, POST_MIN_GAP - (Date.now() - lastPostAt));
   if (wait > 0) {
-    setTimeout(drainSendQueue, wait);
+    if (!sendDrainTimer) {
+      const gen = connGen;
+      sendDrainTimer = setTimeout(() => {
+        sendDrainTimer = null;
+        if (gen === connGen) drainSendQueue();
+      }, wait);
+    }
     return;
   }
+
+  const item = sendQueue.shift();
+  if (!item || item.gen !== connGen) {
+    if (sendQueue.length > 0) drainSendQueue();
+    return;
+  }
+
   sending = true;
-  const msg = sendQueue.shift();
   lastPostAt = Date.now();
+  const gen = item.gen;
 
   fetch(NTFY_BASE, {
     method: 'POST',
     mode: 'cors',
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    body: JSON.stringify(msg),
+    body: JSON.stringify(item.payload),
   }).then(res => {
+    if (gen !== connGen) return;
     if (res.status === 429) {
-      // レート制限時は強制退出せずバックオフして再送（state以外）
-      if (msg.t !== 'state') sendQueue.unshift(msg);
+      if (item.payload.t !== 'STATE') sendQueue.unshift(item);
       lastPostAt = Date.now() + 2500;
+    } else if (!res.ok && item.onFail) {
+      item.onFail();
     }
   }).catch(() => {
-    // 一時的なオフライン・通信エラーでは退出させない
+    if (gen !== connGen) return;
+    if (item.onFail) item.onFail();
   }).finally(() => {
+    if (gen !== connGen) return;
     sending = false;
-    if (sendQueue.length > 0) setTimeout(drainSendQueue, POST_MIN_GAP);
+    if (sendQueue.length > 0) {
+      sendDrainTimer = setTimeout(() => {
+        sendDrainTimer = null;
+        if (gen === connGen) drainSendQueue();
+      }, POST_MIN_GAP);
+    }
   });
 }
 
-// ===== SSE接続 & 自動再接続 =====
-function connectSSE() {
+// ===== 自動クリーンリセット＆再接続（ロビー合流・接続失敗時） =====
+function triggerAutoReset() {
+  if (autoResetTimer) return;
+  const savedName = myName;
+  const savedRule = selectedRule;
+
+  // 完全クリーンリセットを実行し、画面にステータス通知
+  resetMultiplayerConnection(false);
+  selectedRule = savedRule;
+  hooks.onConnChange('resetting', '🔄 通信をリセットして再接続中...');
+  hooks.onLobbyChange(getLobbySnapshot());
+
+  // 1.5秒後にゼロから再接続＆再合流
+  autoResetTimer = setTimeout(() => {
+    autoResetTimer = null;
+    enterLobby(savedName);
+  }, AUTO_RESET_DELAY_MS);
+}
+
+// ===== リアルタイムSSE接続（sinceなし） =====
+function openRealtimeSSE(isMatchReconnect = false) {
   if (!active) return;
-  if (es) { try { es.close(); } catch (_) {} es = null; }
-  hooks.onConnChange('connecting');
+  const gen = connGen;
+
+  if (es) {
+    es.onopen = es.onmessage = es.onerror = null;
+    try { es.close(); } catch (_) {}
+    es = null;
+  }
+
+  connectWatchdogTimer = clearTimer(connectWatchdogTimer);
+  if (!isMatchReconnect) {
+    hooks.onConnChange('connecting', '🟡 接続中...');
+    // 5秒以上接続が開かない場合は自動クリーンリセットして再接続
+    connectWatchdogTimer = setTimeout(() => {
+      connectWatchdogTimer = null;
+      if (gen !== connGen || !active) return;
+      if (phase === 'lobby') triggerAutoReset();
+    }, CONNECT_TIMEOUT_MS);
+  }
 
   try {
     es = new EventSource(SSE_URL);
   } catch (_) {
-    scheduleReconnect();
+    if (phase === 'lobby') triggerAutoReset();
+    else scheduleMatchSSEReconnect(gen);
     return;
   }
 
   es.onopen = () => {
-    reconnectDelay = 3000;
-    hooks.onConnChange('ok');
+    if (gen !== connGen || !active) return;
+    connectWatchdogTimer = clearTimer(connectWatchdogTimer);
+
+    if (phase === 'lobby') {
+      hooks.onConnChange('ok', '🟢 接続中');
+      // 接続が開いた直後に「今生きている部屋はある？」とHELLOを1回だけPOST
+      startHelloDiscovery(gen);
+    } else {
+      hooks.onConnChange('ok', '🟢 接続中');
+    }
   };
 
   es.onmessage = ev => {
+    if (gen !== connGen || !active) return;
     try {
       const outer = JSON.parse(ev.data);
       if (!outer || outer.event !== 'message' || typeof outer.message !== 'string') return;
@@ -169,42 +318,83 @@ function connectSSE() {
         if (seenIds.has(msg.mid)) return;
         seenIds.add(msg.mid);
       }
-      handleMessage(msg, (outer.time || 0) * 1000);
+      handleMessage(msg);
     } catch (_) {}
   };
 
   es.onerror = () => {
-    hooks.onConnChange('reconnecting');
-    // EventSourceが完全にCLOSEDになった場合のみ自動再接続（一時エラーで退出させない）
-    if (!es || es.readyState === 2) {
-      scheduleReconnect();
+    if (gen !== connGen || !active) return;
+    if (phase === 'lobby') {
+      // ロビーでの接続エラーは即座に完全クリーンリセット→1.5秒後に自動再接続
+      triggerAutoReset();
+    } else if (phase === 'playing') {
+      // 対戦中の一時エラーでは強制退出させずSSEのみ再接続
+      hooks.onConnChange('reconnecting', '🟡 再接続中...');
+      if (!es || es.readyState === 2) scheduleMatchSSEReconnect(gen);
     }
   };
 }
 
-function scheduleReconnect() {
-  if (!active || reconnectTimer) return;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    reconnectDelay = Math.min(12000, reconnectDelay * 1.5);
-    connectSSE();
-  }, reconnectDelay);
+function scheduleMatchSSEReconnect(gen) {
+  if (matchReconnectTimer || gen !== connGen || !active) return;
+  matchReconnectTimer = setTimeout(() => {
+    matchReconnectTimer = null;
+    if (gen !== connGen || !active || phase !== 'playing') return;
+    openRealtimeSSE(true);
+  }, 2500);
+}
+
+// ===== リアルタイム呼びかけ（HELLO → 2.5秒待機 → 新ホスト開設） =====
+function startHelloDiscovery(gen) {
+  helloWaitTimer = clearTimer(helloWaitTimer);
+  joinVerifyTimer = clearTimer(joinVerifyTimer);
+
+  enqueueSend(
+    { t: 'HELLO', clientId, name: myName },
+    () => {
+      // HELLO送信自体が通信失敗した場合もクリーンリセットで回復
+      if (gen === connGen && phase === 'lobby') triggerAutoReset();
+    }
+  );
+
+  // HELLO送信から2.5秒待っても生きているホストからROOM_STATEが返らなければ新ホスト開設
+  helloWaitTimer = setTimeout(() => {
+    helloWaitTimer = null;
+    if (gen !== connGen || !active || phase !== 'lobby') return;
+    if (!hostId) {
+      hostId = clientId;
+      broadcastRoomState();
+      hooks.onLobbyChange(getLobbySnapshot());
+    }
+  }, HELLO_WAIT_MS);
+}
+
+function startJoinVerifyTimer() {
+  joinVerifyTimer = clearTimer(joinVerifyTimer);
+  const gen = connGen;
+  joinVerifyTimer = setTimeout(() => {
+    joinVerifyTimer = null;
+    if (gen !== connGen || !active || phase !== 'lobby') return;
+    // ホストのROOM_STATEに自分が反映されず合流失敗した場合は自動クリーンリセット
+    if (!isHost() && (!hostId || !players.some(p => p.id === clientId))) {
+      triggerAutoReset();
+    }
+  }, JOIN_VERIFY_MS);
 }
 
 // ===== プレイヤー管理 & 複数ホスト自動統合 =====
-function upsertPlayer(info, now = Date.now()) {
-  let p = players.find(x => x.id === info.id);
+function upsertPlayer(id, name, now = Date.now()) {
+  if (!id) return null;
+  let p = players.find(x => x.id === id);
   if (p) {
-    if (info.name) p.name = info.name;
-    if (info.joinedAt && info.joinedAt < p.joinedAt) p.joinedAt = info.joinedAt;
+    if (name) p.name = name;
     p.lastSeen = Math.max(p.lastSeen, now);
     return p;
   }
   if (players.length >= MAX_PLAYERS) return null;
   p = {
-    id: info.id,
-    name: info.name || 'ゲスト',
-    joinedAt: info.joinedAt || now,
+    id,
+    name: name || 'ゲスト',
     lastSeen: now,
     score: 0,
     fill: 0,
@@ -215,20 +405,20 @@ function upsertPlayer(info, now = Date.now()) {
   return p;
 }
 
-function broadcastRoom(type = 'room') {
+function broadcastRoomState() {
   if (!isHost() || phase !== 'lobby') return;
   enqueueSend({
-    t: type,
-    hostId: myId,
-    hostJoinedAt: myJoinedAt,
+    t: 'ROOM_STATE',
+    hostId: clientId,
     rule: selectedRule,
-    players: players.map(p => ({ id: p.id, name: p.name, joinedAt: p.joinedAt })),
+    players: players.map(p => ({ id: p.id, name: p.name })),
   });
 }
 
-function syncRoomFromHost(msg, now) {
+function applyRoomStateAsGuest(msg, now) {
   hostId = msg.hostId;
   if (msg.rule && RULES[msg.rule]) selectedRule = msg.rule;
+
   const incoming = Array.isArray(msg.players) ? msg.players : [];
   const nextList = [];
   for (const item of incoming) {
@@ -237,7 +427,6 @@ function syncRoomFromHost(msg, now) {
     nextList.push({
       id: item.id,
       name: item.name || 'ゲスト',
-      joinedAt: item.joinedAt || now,
       lastSeen: Math.max(prev ? prev.lastSeen : 0, now),
       score: prev ? prev.score : 0,
       fill: prev ? prev.fill : 0,
@@ -245,87 +434,102 @@ function syncRoomFromHost(msg, now) {
       outOrder: 0,
     });
   }
-  // 自分がまだホスト名簿に含まれていなければ再参加リクエスト
-  const hasMe = nextList.some(x => x.id === myId);
-  if (!hasMe) {
-    if (nextList.length < MAX_PLAYERS) {
-      nextList.push({
-        id: myId, name: myName, joinedAt: myJoinedAt, lastSeen: now,
-        score: 0, fill: 0, alive: true, outOrder: 0,
-      });
-      enqueueSend({ t: 'hello', id: myId, name: myName, joinedAt: myJoinedAt });
+
+  const confirmedMe = nextList.some(x => x.id === clientId);
+  if (confirmedMe) {
+    // 合流完了！
+    joinVerifyTimer = clearTimer(joinVerifyTimer);
+    players = nextList.slice(0, MAX_PLAYERS);
+  } else {
+    // まだホスト名簿に自分が載っていなければJOINを送信して合流確認を待つ
+    players = nextList.slice(0, MAX_PLAYERS);
+    if (players.length < MAX_PLAYERS) {
+      enqueueSend({ t: 'JOIN', clientId, name: myName, targetHost: hostId });
+      startJoinVerifyTimer();
     }
   }
-  players = nextList.slice(0, MAX_PLAYERS);
   hooks.onLobbyChange(getLobbySnapshot());
 }
 
-function handleMessage(msg, outerTs) {
+function electHost() {
+  if (players.length === 0) return;
+  // clientId 辞書順で最小のプレイヤーを新ホストに選出
+  const sorted = players.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  hostId = sorted[0].id;
+  if (isHost() && phase === 'lobby') broadcastRoomState();
+}
+
+// ===== メッセージ受信ハンドラ =====
+function handleMessage(msg) {
   const now = Date.now();
-  const msgAge = outerTs > 0 ? Math.abs(now - outerTs) : 0;
 
   if (phase === 'lobby') {
-    if (msg.t === 'hello') {
-      if (msg.id === myId) return;
-      if (msgAge > 65000) return;
+    // 1. 新規参加者の呼びかけ（HELLO）または合流申請（JOIN）
+    if (msg.t === 'HELLO' || msg.t === 'JOIN') {
+      const senderId = msg.clientId || msg.id;
+      if (!senderId || senderId === clientId) return;
+      if (msg.t === 'JOIN' && msg.targetHost && msg.targetHost !== clientId) return;
       if (isHost()) {
-        upsertPlayer({ id: msg.id, name: msg.name, joinedAt: msg.joinedAt }, now);
-        broadcastRoom('room');
-        hooks.onLobbyChange(getLobbySnapshot());
-      } else {
-        upsertPlayer({ id: msg.id, name: msg.name, joinedAt: msg.joinedAt }, now);
+        upsertPlayer(senderId, msg.name, now);
+        // 生きているホストが即座に最新のROOM_STATEを返信して合流完了させる
+        broadcastRoomState();
         hooks.onLobbyChange(getLobbySnapshot());
       }
       return;
     }
 
-    if (msg.t === 'room' || msg.t === 'host_hb') {
-      if (msgAge > 65000) return;
-      if (msg.hostId === myId) return;
+    // 2. ホストからの部屋状態通知（ROOM_STATE）
+    if (msg.t === 'ROOM_STATE') {
+      if (!msg.hostId || msg.hostId === clientId) return;
+      helloWaitTimer = clearTimer(helloWaitTimer);
 
-      if (discoveryTimer) { clearTimeout(discoveryTimer); discoveryTimer = null; }
-
-      // 複数ホスト自動統合：同時入室でホストが2人になった場合、(joinedAt, id)が小さい方が勝つ
+      // 複数ホスト自動統合：clientId が辞書順で小さい方を唯一のホストにする
       if (isHost()) {
-        const other = { id: msg.hostId, joinedAt: msg.hostJoinedAt || now };
-        const me = { id: myId, joinedAt: myJoinedAt };
-        if (comparePriority(other, me) < 0) {
-          // 相手にホストを譲って統合
-          syncRoomFromHost(msg, now);
-          enqueueSend({ t: 'hello', id: myId, name: myName, joinedAt: myJoinedAt });
+        if (msg.hostId < clientId) {
+          // 相手の方が辞書順で小さい → 自分はゲストへ降格し、JOINを送り直す
+          hostId = msg.hostId;
+          applyRoomStateAsGuest(msg, now);
+          if (!players.some(p => p.id === clientId)) {
+            enqueueSend({ t: 'JOIN', clientId, name: myName, targetHost: msg.hostId });
+            startJoinVerifyTimer();
+          }
         } else {
-          // 自分がホストとして相手側メンバーを吸収
-          const list = Array.isArray(msg.players) ? msg.players : [];
-          list.forEach(p => upsertPlayer(p, now));
-          broadcastRoom('room');
+          // 自分の方が辞書順で小さい → 相手側メンバーを吸収し、自分が唯一のホストとしてROOM_STATEを再送
+          const incoming = Array.isArray(msg.players) ? msg.players : [];
+          incoming.forEach(p => upsertPlayer(p.id, p.name, now));
+          broadcastRoomState();
           hooks.onLobbyChange(getLobbySnapshot());
         }
       } else {
-        syncRoomFromHost(msg, now);
+        applyRoomStateAsGuest(msg, now);
       }
       return;
     }
 
-    if (msg.t === 'ping') {
-      const p = players.find(x => x.id === msg.id);
+    // 3. ゲスト生存確認（PING）
+    if (msg.t === 'PING') {
+      const senderId = msg.clientId || msg.id;
+      const p = players.find(x => x.id === senderId);
       if (p) p.lastSeen = now;
       return;
     }
 
-    if (msg.t === 'leave') {
-      if (msg.id === myId) return;
-      players = players.filter(x => x.id !== msg.id);
-      if (hostId === msg.id) electHost();
-      else if (isHost()) broadcastRoom('room');
+    // 4. 退室通知（LEAVE）
+    if (msg.t === 'LEAVE') {
+      const senderId = msg.clientId || msg.id;
+      if (!senderId || senderId === clientId) return;
+      players = players.filter(x => x.id !== senderId);
+      if (hostId === senderId) electHost();
+      else if (isHost()) broadcastRoomState();
       hooks.onLobbyChange(getLobbySnapshot());
       return;
     }
 
-    if (msg.t === 'start') {
+    // 5. 対戦開始合図（START）
+    if (msg.t === 'START') {
       if (!msg.matchId || finishedMatchIds.has(msg.matchId)) return;
-      if (msgAge > 15000) return; // 過去の古い開始合図は無視
       const list = Array.isArray(msg.players) ? msg.players : [];
-      if (!list.some(p => p.id === myId)) return; // 自分が参加していない対戦は無視
+      if (!list.some(p => p.id === clientId)) return;
       beginMatch(msg);
       return;
     }
@@ -336,8 +540,9 @@ function handleMessage(msg, outerTs) {
   if (phase === 'playing') {
     if (msg.matchId && msg.matchId !== matchId) return;
 
-    if (msg.t === 'state') {
-      const p = players.find(x => x.id === msg.id);
+    if (msg.t === 'STATE') {
+      const senderId = msg.clientId || msg.id;
+      const p = players.find(x => x.id === senderId);
       if (!p) return;
       p.lastSeen = now;
       if (typeof msg.score === 'number') p.score = Math.max(0, Math.floor(msg.score));
@@ -351,8 +556,8 @@ function handleMessage(msg, outerTs) {
       return;
     }
 
-    if (msg.t === 'atk') {
-      if (msg.to === myId && selectedRule === 'attack') {
+    if (msg.t === 'ATK') {
+      if (msg.to === clientId && selectedRule === 'attack') {
         const me = getMe();
         if (me && me.alive) {
           hooks.onIncomingAttack({
@@ -365,8 +570,9 @@ function handleMessage(msg, outerTs) {
       return;
     }
 
-    if (msg.t === 'over') {
-      const p = players.find(x => x.id === msg.id);
+    if (msg.t === 'OVER') {
+      const senderId = msg.clientId || msg.id;
+      const p = players.find(x => x.id === senderId);
       if (p) {
         p.lastSeen = now;
         if (typeof msg.score === 'number') p.score = Math.max(0, Math.floor(msg.score));
@@ -380,8 +586,9 @@ function handleMessage(msg, outerTs) {
       return;
     }
 
-    if (msg.t === 'leave') {
-      const p = players.find(x => x.id === msg.id);
+    if (msg.t === 'LEAVE') {
+      const senderId = msg.clientId || msg.id;
+      const p = players.find(x => x.id === senderId);
       if (p && p.alive) {
         p.alive = false;
         p.outOrder = ++outSeq;
@@ -391,7 +598,7 @@ function handleMessage(msg, outerTs) {
       return;
     }
 
-    if (msg.t === 'finish') {
+    if (msg.t === 'FINISH') {
       if (msg.matchId === matchId) {
         finalizeMatch(Array.isArray(msg.standings) ? msg.standings : computeStandings());
       }
@@ -400,15 +607,10 @@ function handleMessage(msg, outerTs) {
   }
 }
 
-function electHost() {
-  if (players.length === 0) return;
-  const sorted = players.slice().sort(comparePriority);
-  hostId = sorted[0].id;
-  if (isHost() && phase === 'lobby') broadcastRoom('room');
-}
-
+// ===== 対戦進行 =====
 function beginMatch(msg) {
-  if (discoveryTimer) { clearTimeout(discoveryTimer); discoveryTimer = null; }
+  helloWaitTimer = clearTimer(helloWaitTimer);
+  joinVerifyTimer = clearTimer(joinVerifyTimer);
   phase = 'playing';
   matchId = msg.matchId;
   hostId = msg.hostId || hostId;
@@ -419,7 +621,6 @@ function beginMatch(msg) {
   players = msg.players.map(p => ({
     id: p.id,
     name: p.name || 'ゲスト',
-    joinedAt: p.joinedAt || now,
     lastSeen: now,
     score: 0,
     fill: 0,
@@ -443,26 +644,19 @@ function beginMatch(msg) {
 function computeStandings() {
   const list = players.slice();
   if (selectedRule === 'attack') {
-    // 生き残り優先、脱落者は遅く脱落した方が上位（同順はスコア順）
     list.sort((a, b) => {
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
       if (b.outOrder !== a.outOrder) return b.outOrder - a.outOrder;
       return b.score - a.score;
     });
   } else {
-    // オリジナル / タイムリミット：スコア降順
     list.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
       return 0;
     });
   }
-  return list.map(p => ({
-    id: p.id,
-    name: p.name,
-    score: p.score,
-    alive: p.alive,
-  }));
+  return list.map(p => ({ id: p.id, name: p.name, score: p.score, alive: p.alive }));
 }
 
 function checkMatchEnd() {
@@ -487,7 +681,7 @@ function checkMatchEnd() {
   if (shouldEnd) {
     const standings = computeStandings();
     if (isHost()) {
-      enqueueSend({ t: 'finish', matchId, rule: selectedRule, standings });
+      enqueueSend({ t: 'FINISH', matchId, rule: selectedRule, standings });
     }
     finalizeMatch(standings);
   }
@@ -497,20 +691,21 @@ function finalizeMatch(standings) {
   if (phase !== 'playing') return;
   phase = 'result';
   if (matchId) finishedMatchIds.add(matchId);
-  stopStateSyncTimer();
-  if (timeEndFallbackTimer) { clearTimeout(timeEndFallbackTimer); timeEndFallbackTimer = null; }
+  stateSyncTimer = clearTimer(stateSyncTimer, true);
+  timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
   hooks.onMatchFinish({
     rule: selectedRule,
     ruleInfo: RULES[selectedRule],
     standings,
-    myId,
+    myId: clientId,
   });
 }
 
 function startStateSyncTimer() {
-  stopStateSyncTimer();
+  stateSyncTimer = clearTimer(stateSyncTimer, true);
+  const gen = connGen;
   stateSyncTimer = setInterval(() => {
-    if (phase !== 'playing' || !pendingMyState) return;
+    if (gen !== connGen || phase !== 'playing' || !pendingMyState) return;
     const { score, fill, alive } = pendingMyState;
     const fillBucket = Math.round(fill / 5);
     if (
@@ -519,37 +714,85 @@ function startStateSyncTimer() {
       alive !== lastSentState.alive
     ) {
       lastSentState = { score, fillBucket, alive };
-      enqueueSend({ t: 'state', matchId, id: myId, score, fill, alive });
+      enqueueSend({ t: 'STATE', matchId, clientId, score, fill, alive });
     }
   }, STATE_SYNC_MS);
 }
 
-function stopStateSyncTimer() {
-  if (stateSyncTimer) { clearInterval(stateSyncTimer); stateSyncTimer = null; }
+function startLobbyTimers() {
+  heartbeatTimer = clearTimer(heartbeatTimer, true);
+  pruneTimer = clearTimer(pruneTimer, true);
+  const gen = connGen;
+
+  heartbeatTimer = setInterval(() => {
+    if (gen !== connGen || !active || phase !== 'lobby') return;
+    if (isHost()) broadcastRoomState();
+    else if (hostId) enqueueSend({ t: 'PING', clientId });
+  }, HEARTBEAT_MS);
+
+  pruneTimer = setInterval(() => {
+    if (gen !== connGen || !active || phase !== 'lobby') return;
+    const now = Date.now();
+    const before = players.length;
+    players = players.filter(p => p.id === clientId || (now - p.lastSeen) < TIMEOUT_MS);
+    if (players.length !== before) {
+      if (!players.some(p => p.id === hostId)) electHost();
+      else if (isHost()) broadcastRoomState();
+      hooks.onLobbyChange(getLobbySnapshot());
+    }
+  }, 10000);
 }
 
 function getOpponents() {
-  return players.filter(p => p.id !== myId).map(p => ({
+  return players.filter(p => p.id !== clientId).map(p => ({
     id: p.id, name: p.name, score: p.score, fill: p.fill, alive: p.alive,
   }));
 }
 
 function getLobbySnapshot() {
   return {
-    myId,
+    myId: clientId,
     hostId,
     isHost: isHost(),
     rule: selectedRule,
     ruleInfo: RULES[selectedRule],
-    players: players.map(p => ({ id: p.id, name: p.name, isHost: p.id === hostId, isMe: p.id === myId })),
+    players: players.map(p => ({ id: p.id, name: p.name, isHost: p.id === hostId, isMe: p.id === clientId })),
     canStart: isHost() && players.length >= 2 && players.length <= MAX_PLAYERS,
   };
 }
 
+function enterLobby(name) {
+  // 必ず更地にしてから新しいclientIdとリアルタイムSSEで入室する
+  const keepRule = selectedRule;
+  resetMultiplayerConnection(false);
+  selectedRule = keepRule;
+
+  myName = (name || 'ゲスト').trim().slice(0, 10) || 'ゲスト';
+  active = true;
+  phase = 'lobby';
+  hostId = null;
+  matchId = null;
+  players = [{
+    id: clientId,
+    name: myName,
+    lastSeen: Date.now(),
+    score: 0,
+    fill: 0,
+    alive: true,
+    outOrder: 0,
+  }];
+
+  startLobbyTimers();
+  hooks.onLobbyChange(getLobbySnapshot());
+  openRealtimeSSE(false);
+}
+
 // ===== 公開API =====
+window.resetMultiplayerConnection = resetMultiplayerConnection;
+
 window.SuikaMulti = {
   RULES,
-  get myId() { return myId; },
+  get myId() { return clientId; },
   get phase() { return phase; },
   get rule() { return selectedRule; },
 
@@ -557,58 +800,27 @@ window.SuikaMulti = {
     hooks = Object.assign(hooks, cb || {});
   },
 
-  enterLobby(name) {
-    myName = (name || 'ゲスト').trim().slice(0, 10) || 'ゲスト';
-    myJoinedAt = Date.now();
-    active = true;
-    phase = 'lobby';
-    hostId = null;
-    matchId = null;
-    players = [{
-      id: myId, name: myName, joinedAt: myJoinedAt, lastSeen: Date.now(),
-      score: 0, fill: 0, alive: true, outOrder: 0,
-    }];
+  resetMultiplayerConnection,
+  enterLobby,
 
-    connectSSE();
-    enqueueSend({ t: 'hello', id: myId, name: myName, joinedAt: myJoinedAt });
-
-    if (discoveryTimer) clearTimeout(discoveryTimer);
-    discoveryTimer = setTimeout(() => {
-      discoveryTimer = null;
-      if (phase === 'lobby' && !hostId) {
-        hostId = myId;
-        broadcastRoom('room');
-        hooks.onLobbyChange(getLobbySnapshot());
-      }
-    }, 1600);
-
-    if (heartbeatTimer) clearInterval(heartbeatTimer);
-    heartbeatTimer = setInterval(() => {
-      if (!active || phase !== 'lobby') return;
-      if (isHost()) broadcastRoom('host_hb');
-      else enqueueSend({ t: 'ping', id: myId });
-    }, HEARTBEAT_MS);
-
-    if (pruneTimer) clearInterval(pruneTimer);
-    pruneTimer = setInterval(() => {
-      if (!active || phase !== 'lobby') return;
-      const now = Date.now();
-      const before = players.length;
-      players = players.filter(p => p.id === myId || (now - p.lastSeen) < TIMEOUT_MS);
-      if (players.length !== before) {
-        if (!players.some(p => p.id === hostId)) electHost();
-        else if (isHost()) broadcastRoom('room');
-        hooks.onLobbyChange(getLobbySnapshot());
-      }
-    }, 10000);
-
+  // ロビーの「🔄 通信リセット」ボタン用：完全更地にして即再接続・再合流
+  manualReset(name) {
+    const targetName = (name || myName || 'ゲスト').trim().slice(0, 10) || 'ゲスト';
+    const keepRule = selectedRule;
+    resetMultiplayerConnection(true);
+    selectedRule = keepRule;
+    hooks.onConnChange('resetting', '🔄 通信をリセットして再接続中...');
     hooks.onLobbyChange(getLobbySnapshot());
+    autoResetTimer = setTimeout(() => {
+      autoResetTimer = null;
+      enterLobby(targetName);
+    }, 350);
   },
 
   setRule(rule) {
     if (!isHost() || phase !== 'lobby' || !RULES[rule]) return;
     selectedRule = rule;
-    broadcastRoom('room');
+    broadcastRoomState();
     hooks.onLobbyChange(getLobbySnapshot());
   },
 
@@ -616,11 +828,11 @@ window.SuikaMulti = {
     if (!isHost() || phase !== 'lobby' || players.length < 2) return;
     const mid = 'm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5);
     const startMsg = {
-      t: 'start',
+      t: 'START',
       matchId: mid,
-      hostId: myId,
+      hostId: clientId,
       rule: selectedRule,
-      players: players.map(p => ({ id: p.id, name: p.name, joinedAt: p.joinedAt })),
+      players: players.map(p => ({ id: p.id, name: p.name })),
     };
     enqueueSend(startMsg);
     beginMatch(startMsg);
@@ -629,13 +841,15 @@ window.SuikaMulti = {
   reportMyState(score, fill, alive) {
     if (phase !== 'playing') return;
     const me = getMe();
+    const sc = Math.floor(score);
+    const fl = Math.max(0, Math.min(100, Math.floor(fill)));
     if (me) {
-      me.score = Math.floor(score);
-      me.fill = Math.max(0, Math.min(100, Math.floor(fill)));
+      me.score = sc;
+      me.fill = fl;
       me.alive = !!alive;
       me.lastSeen = Date.now();
     }
-    pendingMyState = { score: Math.floor(score), fill: Math.max(0, Math.min(100, Math.floor(fill))), alive: !!alive };
+    pendingMyState = { score: sc, fill: fl, alive: !!alive };
     if (selectedRule === 'original') checkMatchEnd();
   },
 
@@ -652,7 +866,7 @@ window.SuikaMulti = {
     }
     pendingMyState = { score: sc, fill: 100, alive: false };
     lastSentState = { score: sc, fillBucket: 20, alive: false };
-    enqueueSend({ t: 'over', matchId, id: myId, score: sc });
+    enqueueSend({ t: 'OVER', matchId, clientId, score: sc });
     checkMatchEnd();
   },
 
@@ -661,34 +875,33 @@ window.SuikaMulti = {
     const me = getMe();
     const sc = Math.floor(finalScore);
     if (me) me.score = sc;
-    enqueueSend({ t: 'over', matchId, id: myId, score: sc });
-    if (timeEndFallbackTimer) clearTimeout(timeEndFallbackTimer);
-    // 相手の最終スコア到着を少し待ってから全員同じ順位表で確定
+    enqueueSend({ t: 'OVER', matchId, clientId, score: sc });
+    timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
+    const gen = connGen;
     timeEndFallbackTimer = setTimeout(() => {
-      if (phase !== 'playing') return;
+      if (gen !== connGen || phase !== 'playing') return;
       const standings = computeStandings();
-      if (isHost()) enqueueSend({ t: 'finish', matchId, rule: selectedRule, standings });
+      if (isHost()) enqueueSend({ t: 'FINISH', matchId, rule: selectedRule, standings });
       finalizeMatch(standings);
     }, 1000);
   },
 
   sendAttack(fruitLvl) {
     if (phase !== 'playing' || selectedRule !== 'attack') return null;
-    const aliveOpps = players.filter(p => p.id !== myId && p.alive);
+    const aliveOpps = players.filter(p => p.id !== clientId && p.alive);
     if (aliveOpps.length === 0) return null;
     let target;
     if (aliveOpps.length === 1) {
       target = aliveOpps[0];
     } else if (Math.random() < 0.6) {
-      // 現スコア1位の生存相手を優先狙い
       target = aliveOpps.slice().sort((a, b) => b.score - a.score)[0];
     } else {
       target = aliveOpps[Math.floor(Math.random() * aliveOpps.length)];
     }
     enqueueSend({
-      t: 'atk',
+      t: 'ATK',
       matchId,
-      from: myId,
+      from: clientId,
       fromName: myName,
       to: target.id,
       fruit: fruitLvl,
@@ -698,44 +911,35 @@ window.SuikaMulti = {
 
   returnToLobby(name) {
     if (name) myName = name.trim().slice(0, 10) || 'ゲスト';
-    stopStateSyncTimer();
-    if (timeEndFallbackTimer) { clearTimeout(timeEndFallbackTimer); timeEndFallbackTimer = null; }
+    // SSEが切断されていた場合は完全クリーンリセットで再入室
+    if (!active || !es || es.readyState !== 1) {
+      enterLobby(myName);
+      return;
+    }
+    stateSyncTimer = clearTimer(stateSyncTimer, true);
+    timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
     phase = 'lobby';
     matchId = null;
     const now = Date.now();
     players.forEach(p => { p.score = 0; p.fill = 0; p.alive = true; p.outOrder = 0; p.lastSeen = now; });
-    if (!players.some(p => p.id === myId)) {
-      players.push({ id: myId, name: myName, joinedAt: myJoinedAt, lastSeen: now, score: 0, fill: 0, alive: true, outOrder: 0 });
+    if (!players.some(p => p.id === clientId)) {
+      players.push({ id: clientId, name: myName, lastSeen: now, score: 0, fill: 0, alive: true, outOrder: 0 });
     }
     if (!players.some(p => p.id === hostId)) electHost();
-    if (isHost()) broadcastRoom('room');
-    else enqueueSend({ t: 'hello', id: myId, name: myName, joinedAt: myJoinedAt });
+    if (isHost()) broadcastRoomState();
+    else enqueueSend({ t: 'HELLO', clientId, name: myName });
     hooks.onLobbyChange(getLobbySnapshot());
   },
 
   leaveAll() {
-    if (active) {
-      enqueueSend({ t: 'leave', matchId, id: myId });
-    }
-    active = false;
-    phase = 'idle';
-    hostId = null;
-    matchId = null;
-    players = [];
-    if (discoveryTimer) { clearTimeout(discoveryTimer); discoveryTimer = null; }
-    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
-    if (pruneTimer) { clearInterval(pruneTimer); pruneTimer = null; }
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-    if (timeEndFallbackTimer) { clearTimeout(timeEndFallbackTimer); timeEndFallbackTimer = null; }
-    stopStateSyncTimer();
-    if (es) { try { es.close(); } catch (_) {} es = null; }
+    resetMultiplayerConnection(true);
   },
 };
 
 window.addEventListener('pagehide', () => {
   if (active && navigator.sendBeacon) {
     try {
-      const payload = JSON.stringify({ t: 'leave', matchId, id: myId, mid: 'lv_' + Date.now() });
+      const payload = JSON.stringify({ t: 'LEAVE', matchId, clientId, mid: 'lv_' + Date.now().toString(36) });
       navigator.sendBeacon(NTFY_BASE, new Blob([payload], { type: 'text/plain; charset=utf-8' }));
     } catch (_) {}
   }

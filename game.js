@@ -1245,7 +1245,7 @@ function returnToTitle() {
   clearCountdownTimers();
   closeRanking();
   closeGiveup();
-  if (window.SuikaMulti) SuikaMulti.leaveAll();
+  if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
   gameMode = 'solo';
   running = false;
   over = false;
@@ -1261,12 +1261,22 @@ function returnToTitle() {
 if (window.SuikaMulti) {
   SuikaMulti.init({
     onLobbyChange: snap => renderLobby(snap),
-    onConnChange: st => {
+    onConnChange: (st, msg) => {
       const el = $('lobbyStatus');
       if (!el) return;
-      if (st === 'ok') { el.textContent = '🟢 接続中'; el.classList.add('ok'); }
-      else if (st === 'reconnecting') { el.textContent = '🟡 再接続中...'; el.classList.remove('ok'); }
-      else { el.textContent = '🟡 接続中...'; el.classList.remove('ok'); }
+      el.classList.toggle('ok', st === 'ok');
+      el.classList.toggle('resetting', st === 'resetting');
+      if (msg) {
+        el.textContent = msg;
+      } else if (st === 'ok') {
+        el.textContent = '🟢 接続中';
+      } else if (st === 'resetting') {
+        el.textContent = '🔄 通信をリセットして再接続中...';
+      } else if (st === 'reconnecting') {
+        el.textContent = '🟡 再接続中...';
+      } else {
+        el.textContent = '🟡 接続中...';
+      }
     },
     onMatchStart: info => {
       gameMode = 'multi';
@@ -1307,6 +1317,7 @@ $('btnAttack').onclick = () => { Audio.unlock(); fireAttack(false); };
 
 $('btnStart').onclick = () => {
   if ($('nickStart')) saveNickname($('nickStart').value);
+  if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
   Audio.unlock();
   gameMode = 'solo';
   applyModeClasses();
@@ -1328,6 +1339,7 @@ document.querySelectorAll('#ruleTabs .rule-tab').forEach(btn => {
   };
 });
 $('btnMatchStart').onclick = () => { Audio.unlock(); if (window.SuikaMulti) SuikaMulti.requestStartMatch(); };
+$('btnLobbyReset').onclick = () => { Audio.unlock(); if (window.SuikaMulti) SuikaMulti.manualReset(getNickname()); };
 $('btnLobbyBack').onclick = returnToTitle;
 $('btnRematch').onclick = () => {
   Audio.unlock();
@@ -1337,7 +1349,11 @@ $('btnRematch').onclick = () => {
 };
 $('btnResultHome').onclick = returnToTitle;
 $('btnOverHome').onclick = returnToTitle;
-$('btnRetry').onclick = () => { Audio.unlock(); closeRanking(); closeGiveup(); $('overOverlay').classList.remove('show'); gameMode = 'solo'; applyModeClasses(); running = true; reset(); };
+$('btnRetry').onclick = () => {
+  if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
+  Audio.unlock(); closeRanking(); closeGiveup(); $('overOverlay').classList.remove('show');
+  gameMode = 'solo'; applyModeClasses(); running = true; reset();
+};
 
 function updateRankInBanner(rank) {
   const rankEl = $('rankInMsg');

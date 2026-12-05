@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <div id="app">
@@ -116,7 +116,10 @@
       </div>
       <div class="lobby-actions">
         <button id="btnMatchStart" class="bigbtn multibtn" type="button" disabled>2人以上集まると開始できます</button>
-        <button id="btnLobbyBack" class="subbtn" type="button">タイトルへ戻る</button>
+        <div class="lobby-subrow">
+          <button id="btnLobbyReset" class="subbtn resetbtn" type="button">🔄 通信リセット</button>
+          <button id="btnLobbyBack" class="subbtn" type="button">タイトルへ戻る</button>
+        </div>
       </div>
     </div>
   </div>
@@ -184,7 +187,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=11"></script>
-<script src="game.js?v=11"></script>
+<script src="multi.js?v=12"></script>
+<script src="game.js?v=12"></script>
 </body>
 </html>

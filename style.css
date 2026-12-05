@@ -272,13 +272,14 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 
 /* ===== ロビー画面 ===== */
 .lobby-card { padding: 18px 16px 16px; text-align: left; }
-.lobby-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.lobby-head h2 { margin-bottom: 0; font-size: 20px; }
+.lobby-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.lobby-head h2 { margin-bottom: 0; font-size: 19px; white-space: nowrap; }
 .conn-pill {
-  font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
   background: #fff0c2; border: 1.5px solid #e6a832; color: #9c5b00; white-space: nowrap;
 }
 .conn-pill.ok { background: #e3f7e8; border-color: #6ab97d; color: #257239; }
+.conn-pill.resetting { background: #ffe9e4; border-color: #e26d5a; color: #b42c1a; }
 .lobby-section { margin-bottom: 10px; }
 .lobby-label { font-size: 12px; font-weight: 900; color: #8c5222; margin-bottom: 5px; }
 .rule-note { font-size: 10.5px; font-weight: 700; color: #a0683a; }
@@ -310,6 +311,10 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 }
 .lobby-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .lobby-actions .bigbtn { margin-top: 0; width: 100%; font-size: 16px; padding: 11px 14px; }
+.lobby-subrow { display: flex; gap: 8px; }
+.lobby-subrow .subbtn { flex: 1; padding: 9px 8px; font-size: 13px; white-space: nowrap; }
+.subbtn.resetbtn { background: #eef7ff; border-color: #5c9ed6; color: #1e5a94; box-shadow: 0 3px 0 #427db0; }
+.subbtn.resetbtn:active { box-shadow: 0 1px 0 #427db0; }
 
 /* ===== 対戦リザルト画面 ===== */
 .result-card { padding: 18px 16px 16px; }
