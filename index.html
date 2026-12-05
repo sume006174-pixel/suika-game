@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <div id="app">
@@ -56,6 +56,10 @@
     <canvas id="game"></canvas>
     <div id="battleAlert" role="status" aria-live="assertive"></div>
     <div id="spectateBanner">👀 決着待ち… 他プレイヤーの結果を待機中</div>
+    <div id="victoryBanner">
+      <span>🎉 勝利確定！</span>
+      <button id="btnVictoryBannerFinish" type="button">リザルトへ進む</button>
+    </div>
   </main>
 
   <!-- アタックモード時のみ表示：ゲージ・ストック・アタックボタン -->
@@ -129,13 +133,31 @@
     <div id="countdownText" class="countdown-num">3</div>
   </div>
 
+  <!-- アタックモード勝利確定ダイアログ -->
+  <div id="victoryOverlay" class="overlay">
+    <div class="card victory-card">
+      <h2>🎉 あなたの勝利が確定しました！</h2>
+      <p>相手が全員脱落しました！<br>このままリザルトへ進むか、スコアを伸ばし続けることもできます。</p>
+      <div class="wait-myscore">現在のスコア <b id="victoryScore">0</b></div>
+      <div class="over-actions">
+        <button id="btnVictoryFinish" class="bigbtn multibtn" type="button">🏆 リザルトへ進む</button>
+        <button id="btnVictoryContinue" class="subbtn" type="button">🍉 スコアを伸ばし続ける</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 先に終了したときの相手待機画面 -->
   <div id="waitOverlay" class="overlay">
     <div class="card wait-card">
       <h2>⏳ 相手の終了を待っています…</h2>
       <div class="wait-myscore">あなたの最終スコア <b id="waitMyScore">0</b></div>
       <ul id="waitList" class="wait-list"></ul>
+      <div id="waitSyncStatus" class="wait-sync">🟢 通信中・3秒ごとに結果を自動確認中</div>
       <p class="wait-hint">全員のスコアが確定すると自動でリザルトへ進みます</p>
+      <div class="wait-actions">
+        <button id="btnWaitResync" class="subbtn resetbtn" type="button">🔄 結果を再確認</button>
+        <button id="btnWaitHome" class="subbtn" type="button">🏠 トップに戻る</button>
+      </div>
     </div>
   </div>
 
@@ -146,8 +168,11 @@
       <div id="resultRuleBadge" class="result-rule"></div>
       <ol id="resultList" class="result-list"></ol>
       <div class="over-actions">
-        <button id="btnRematch" class="bigbtn multibtn" type="button">もう1回対戦（ロビーへ戻る）</button>
-        <button id="btnResultHome" class="subbtn" type="button">タイトルへ戻る</button>
+        <button id="btnRematch" class="bigbtn multibtn" type="button">もう1回対戦（ロビーへ）</button>
+        <div class="result-subrow">
+          <button id="btnResultHistory" class="subbtn" type="button">⚔️ 戦歴を見る</button>
+          <button id="btnResultHome" class="subbtn" type="button">🏠 トップに戻る</button>
+        </div>
       </div>
     </div>
   </div>
@@ -211,9 +236,21 @@
       </div>
     </div>
   </div>
+
+  <!-- 待機中トップへ戻る確認 -->
+  <div id="homeConfirmOverlay" class="overlay">
+    <div class="card confirm-card">
+      <h2>🏠 トップに戻りますか？</h2>
+      <p>対戦の通信をリセットしてトップ画面へ戻ります。<br><small class="confirm-note">現在の待機を終了します</small></p>
+      <div class="confirm-actions">
+        <button id="btnHomeConfirmCancel" class="subbtn" type="button">待機を続ける</button>
+        <button id="btnHomeConfirmOk" class="bigbtn dangerbtn" type="button">トップに戻る</button>
+      </div>
+    </div>
+  </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=14"></script>
-<script src="game.js?v=14"></script>
+<script src="multi.js?v=15"></script>
+<script src="game.js?v=15"></script>
 </body>
 </html>

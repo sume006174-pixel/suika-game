@@ -294,6 +294,15 @@ const Audio = {
       this.tone(740, t + 0.15, 0.16, 'triangle', 0.2, 440);
     } catch (_) {}
   },
+  win() {
+    try {
+      if (!this.ctx || !this.seOn) return;
+      const t = this.ctx.currentTime;
+      [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+        this.tone(f, t + i * 0.08, 0.35, 'triangle', 0.18);
+      });
+    } catch (_) {}
+  },
   over() {
     try {
       if (!this.ctx || !this.seOn) return;
@@ -510,6 +519,8 @@ async function submitScoreToRanking(sc) {
 let remoteMatches = null;
 let matchMode = 'local'; // 'online' | 'loading' | 'local'
 let activeModalTab = 'score'; // 'score' | 'match'
+const savedMatchIds = new Set();
+const submittedScoreMatchIds = new Set();
 
 function normalizeMatchRecord(r) {
   if (!r || typeof r !== 'object') return null;
@@ -608,9 +619,9 @@ async function fetchSharedMatches() {
   }
 }
 
-async function postMatchHistory(rec) {
+async function postMatchHistory(rec, retriesLeft = 1) {
   const norm = saveLocalMatch(rec);
-  if (!norm || !hasRemoteApi()) return;
+  if (!norm || !hasRemoteApi()) return false;
   try {
     const res = await fetchWithTimeout(RANKING_API_URL.trim(), {
       method: 'POST',
@@ -619,15 +630,22 @@ async function postMatchHistory(rec) {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(Object.assign({ type: 'match' }, norm)),
     });
-    if (!res.ok) return;
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (data && data.ok && Array.isArray(data.matches)) {
       remoteMatches = mergeMatchLists(data.matches, []);
       matchMode = 'online';
       updateMatchBadge();
       if (rankOpen && activeModalTab === 'match') renderMatchHistory();
+      return true;
     }
-  } catch (_) {}
+    return false;
+  } catch (_) {
+    if (retriesLeft > 0) {
+      setTimeout(() => { postMatchHistory(norm, retriesLeft - 1); }, 1800);
+    }
+    return false;
+  }
 }
 
 // ===== DOM / キャンバス =====
@@ -729,7 +747,7 @@ let score = 0;
 let best = Math.max(+(localStorage.getItem('suika_best') || 0), initialTop ? initialTop.score : 0);
 let startBest = best;
 let cooldownUntil = 0, aimX = VIEW_W / 2, aiming = false;
-let running = false, over = false, rankOpen = false, giveupOpen = false, overTimer = 0, danger = false;
+let running = false, over = false, rankOpen = false, giveupOpen = false, victoryPromptOpen = false, homeConfirmOpen = false, overTimer = 0, danger = false;
 let mergeQueue = [], particles = [], rings = [], popups = [];
 let physicsNow = performance.now();
 
@@ -744,6 +762,7 @@ let autoDropLimit = 7000;
 let autoDropLeft = 7000;
 let attackMerges = 0;
 let attackStock = [];
+let attackVictoryWon = false;
 let battleAlertTimer = null;
 
 const randLvl = () => Math.floor(Math.random() * 5);
@@ -906,8 +925,12 @@ function reset() {
   multiTimeLeft = TIMELIMIT_MS;
   attackMerges = 0;
   attackStock = [];
+  attackVictoryWon = false;
+  victoryPromptOpen = false;
   hideBattleAlert();
   if ($('spectateBanner')) $('spectateBanner').classList.remove('show');
+  if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
+  if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
   setScore(0); over = false; overTimer = 0; danger = false;
   curLvl = randLvl(); nextLvl = randLvl(); cooldownUntil = 0; startBest = best;
   resetAutoDropGauge();
@@ -1036,7 +1059,8 @@ function clampAim() {
 }
 
 stage.addEventListener('pointerdown', e => {
-  if (!running || over || rankOpen || giveupOpen || countdownActive) return;
+  if (e.target && e.target.closest && e.target.closest('#victoryBanner')) return;
+  if (!running || over || rankOpen || giveupOpen || countdownActive || victoryPromptOpen || homeConfirmOpen) return;
   Audio.unlock();
   aiming = true;
   aimX = toWorldX(e.clientX);
@@ -1044,7 +1068,7 @@ stage.addEventListener('pointerdown', e => {
 });
 
 window.addEventListener('pointermove', e => {
-  if (!running || over || rankOpen || giveupOpen || countdownActive) return;
+  if (!running || over || rankOpen || giveupOpen || countdownActive || victoryPromptOpen || homeConfirmOpen) return;
   if (aiming || e.pointerType === 'mouse') {
     aimX = toWorldX(e.clientX);
     clampAim();
@@ -1067,7 +1091,7 @@ window.addEventListener('contextmenu', e => e.preventDefault());
 
 function drop() {
   const now = performance.now();
-  if (!running || over || rankOpen || giveupOpen || countdownActive || curLvl == null || now < cooldownUntil) return;
+  if (!running || over || rankOpen || giveupOpen || countdownActive || victoryPromptOpen || homeConfirmOpen || curLvl == null || now < cooldownUntil) return;
   clampAim();
   makeFruit(curLvl, aimX, CLOUD_Y + 22 + FRUITS[curLvl].r, now, true, -1);
   Audio.drop();
@@ -1444,6 +1468,13 @@ function runCountdown(onGo) {
   });
 }
 
+function updateWaitSyncStatus(text, isWarn = false) {
+  const el = $('waitSyncStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('warn', !!isWarn);
+}
+
 function renderWaitingOverlay(playersList) {
   const ov = $('waitOverlay');
   if (!ov || !ov.classList.contains('show')) return;
@@ -1451,7 +1482,9 @@ function renderWaitingOverlay(playersList) {
   const ul = $('waitList');
   if (!ul) return;
   ul.innerHTML = '';
-  const opps = (playersList || []).filter(p => !p.isMe);
+  const all = playersList || [];
+  const opps = all.filter(p => !p.isMe);
+  const unfinishedCount = all.filter(p => !p.finished).length;
   opps.forEach(p => {
     const li = document.createElement('li');
     li.className = 'wait-row' + (p.finished ? ' done' : '');
@@ -1463,7 +1496,8 @@ function renderWaitingOverlay(playersList) {
     sc.textContent = (p.score || 0).toLocaleString('ja-JP');
     const bg = document.createElement('span');
     bg.className = 'wait-badge ' + (p.finished ? 'done' : 'playing');
-    bg.textContent = p.finished ? '終了済' : 'プレイ中';
+    const isAttackSoleWinner = multiRule === 'attack' && !p.finished && unfinishedCount === 1;
+    bg.textContent = p.finished ? '終了済' : (isAttackSoleWinner ? '👑 勝利確定' : 'プレイ中');
     li.appendChild(nm); li.appendChild(sc); li.appendChild(bg);
     ul.appendChild(li);
   });
@@ -1473,17 +1507,60 @@ function showWaitingOverlay() {
   const ov = $('waitOverlay');
   if (!ov) return;
   ov.classList.add('show');
+  updateWaitSyncStatus('🟢 通信中・3秒ごとに結果を自動確認中', false);
   if (window.SuikaMulti) renderWaitingOverlay(SuikaMulti.getWaitingSnapshot());
 }
 
 function hideWaitingOverlay() {
   if ($('waitOverlay')) $('waitOverlay').classList.remove('show');
+  closeHomeConfirm();
+}
+
+function openHomeConfirm() {
+  Audio.unlock();
+  aiming = false;
+  homeConfirmOpen = true;
+  if ($('homeConfirmOverlay')) $('homeConfirmOverlay').classList.add('show');
+}
+function closeHomeConfirm() {
+  homeConfirmOpen = false;
+  if ($('homeConfirmOverlay')) $('homeConfirmOverlay').classList.remove('show');
+  last = performance.now();
+}
+
+function openAttackVictoryPrompt() {
+  if (gameMode !== 'multi' || over || attackVictoryWon) return;
+  attackVictoryWon = true;
+  victoryPromptOpen = true;
+  aiming = false;
+  Audio.win();
+  if ($('victoryScore')) $('victoryScore').textContent = score.toLocaleString('ja-JP');
+  if ($('victoryOverlay')) $('victoryOverlay').classList.add('show');
+}
+
+function finishAsAttackWinner() {
+  victoryPromptOpen = false;
+  if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
+  if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
+  if (gameMode !== 'multi' || over) return;
+  over = true;
+  aiming = false;
+  syncGiveupBtn();
+  renderAttackBar();
+  if (window.SuikaMulti) {
+    SuikaMulti.reportMyFinish(score, 'win');
+    if (SuikaMulti.phase === 'playing') showWaitingOverlay();
+  }
 }
 
 function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, finishedAt }) {
   clearCountdownTimers();
   closeGiveup();
+  closeHomeConfirm();
   hideWaitingOverlay();
+  victoryPromptOpen = false;
+  if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
+  if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
   running = false;
   over = true;
   aiming = false;
@@ -1521,9 +1598,12 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
   if (title) title.textContent = myRank === 1 ? '🎉 優勝！1位おめでとう！' : `🏆 対戦リザルト（${myRank || '-'}位）`;
   $('resultOverlay').classList.add('show');
 
-  // 対戦終了時：各自の確定最終スコアをTOP 100ランキングへ反映（先にギブアップした人もここで反映）
+  const safeMatchId = matchId || ('m_' + Date.now().toString(36));
+
+  // 対戦終了時：各自の確定最終スコアをTOP 100ランキングへ確実に反映（matchId単位で二重送信防止）
   const myEntry = (standings || []).find(s => s.id === myId);
-  if (myEntry && myEntry.score > 0) {
+  if (myEntry && myEntry.score > 0 && !submittedScoreMatchIds.has(safeMatchId)) {
+    submittedScoreMatchIds.add(safeMatchId);
     if (myEntry.score > best) {
       best = myEntry.score;
       try { localStorage.setItem('suika_best', best); } catch (_) {}
@@ -1532,8 +1612,10 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
     submitScoreToRanking(myEntry.score);
   }
 
-  // 対戦戦歴を保存（各端末のlocalStorageへ保存＋ホスト端末から1回だけ共有スプレッドシートへPOST）
-  if (standings && standings.length > 0) {
+  // 対戦戦歴を保存（matchId重複チェック付き：localStorageへ即時保存＋GASへも確実に保存）
+  // ※ホストは即時POST、ゲストもホスト送信失敗時の保険として1.4秒後にPOST（GAS側がLock+matchIdで重複防止）
+  if (standings && standings.length > 0 && !savedMatchIds.has(safeMatchId)) {
+    savedMatchIds.add(safeMatchId);
     const members = standings.map((s, idx) => ({
       rank: idx + 1,
       name: s.name || 'ゲスト',
@@ -1542,7 +1624,7 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
     }));
     const ruleLabel = (ruleInfo && ruleInfo.short) || rule || 'オリジナル';
     const record = {
-      matchId: matchId || ('m_' + Date.now().toString(36)),
+      matchId: safeMatchId,
       date: formatDateTime(new Date(finishedAt || Date.now())),
       rule: ruleLabel,
       ruleKey: rule || 'original',
@@ -1550,10 +1632,11 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
       members,
       summary: members.map(m => `${m.rank}位 ${m.name}(${m.score})`).join(' / '),
     };
+    saveLocalMatch(record);
     if (isHost) {
-      postMatchHistory(record);
+      postMatchHistory(record, 1);
     } else {
-      saveLocalMatch(record);
+      setTimeout(() => { postMatchHistory(record, 1); }, 1400);
     }
   }
 }
@@ -1562,7 +1645,12 @@ function returnToTitle() {
   clearCountdownTimers();
   closeRanking();
   closeGiveup();
+  closeHomeConfirm();
   hideWaitingOverlay();
+  victoryPromptOpen = false;
+  attackVictoryWon = false;
+  if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
+  if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
   if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
   gameMode = 'solo';
   running = false;
@@ -1581,25 +1669,35 @@ if (window.SuikaMulti) {
     onLobbyChange: snap => renderLobby(snap),
     onConnChange: (st, msg) => {
       const el = $('lobbyStatus');
-      if (!el) return;
-      el.classList.toggle('ok', st === 'ok');
-      el.classList.toggle('resetting', st === 'resetting');
-      if (msg) {
-        el.textContent = msg;
-      } else if (st === 'ok') {
-        el.textContent = '🟢 接続中';
-      } else if (st === 'resetting') {
-        el.textContent = '🔄 通信をリセットして再接続中...';
-      } else if (st === 'reconnecting') {
-        el.textContent = '🟡 再接続中...';
-      } else {
-        el.textContent = '🟡 接続中...';
+      if (el) {
+        el.classList.toggle('ok', st === 'ok');
+        el.classList.toggle('resetting', st === 'resetting');
+        if (msg) {
+          el.textContent = msg;
+        } else if (st === 'ok') {
+          el.textContent = '🟢 接続中';
+        } else if (st === 'resetting') {
+          el.textContent = '🔄 通信をリセットして再接続中...';
+        } else if (st === 'reconnecting') {
+          el.textContent = '🟡 再接続中...';
+        } else {
+          el.textContent = '🟡 接続中...';
+        }
+      }
+      if ($('waitOverlay') && $('waitOverlay').classList.contains('show')) {
+        if (st === 'ok') updateWaitSyncStatus('🟢 通信中・3秒ごとに結果を自動確認中', false);
+        else updateWaitSyncStatus(msg || '🟡 通信を再接続中...', true);
       }
     },
     onMatchStart: info => {
       gameMode = 'multi';
       multiRule = info.rule;
+      victoryPromptOpen = false;
+      attackVictoryWon = false;
+      closeHomeConfirm();
       hideWaitingOverlay();
+      if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
+      if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
       $('lobbyOverlay').classList.remove('show');
       $('resultOverlay').classList.remove('show');
       $('overOverlay').classList.remove('show');
@@ -1611,8 +1709,8 @@ if (window.SuikaMulti) {
     },
     onOpponentsUpdate: opps => renderOpponentsBar(opps),
     onWaitingUpdate: list => renderWaitingOverlay(list),
+    onAttackVictory: () => openAttackVictoryPrompt(),
     onForceFinish: reason => {
-      // アタックモードの最終生存者：即座に盤面を止めて正確な最終スコアをPLAYER_FINISH送信
       if (gameMode !== 'multi' || over) return;
       over = true;
       aiming = false;
@@ -1678,8 +1776,34 @@ $('btnRematch').onclick = () => {
   $('lobbyOverlay').classList.add('show');
   if (window.SuikaMulti) SuikaMulti.returnToLobby(getNickname());
 };
+$('btnResultHistory').onclick = () => openRanking('match');
 $('btnResultHome').onclick = returnToTitle;
 $('btnOverHome').onclick = returnToTitle;
+
+$('btnVictoryFinish').onclick = () => { Audio.unlock(); finishAsAttackWinner(); };
+$('btnVictoryBannerFinish').onclick = () => { Audio.unlock(); finishAsAttackWinner(); };
+$('btnVictoryContinue').onclick = () => {
+  Audio.unlock();
+  victoryPromptOpen = false;
+  if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
+  if ($('victoryBanner')) $('victoryBanner').classList.add('show');
+  last = performance.now();
+};
+
+$('btnWaitResync').onclick = () => {
+  Audio.unlock();
+  updateWaitSyncStatus('🔄 終了情報を再送・最新状態を確認中...', true);
+  if (window.SuikaMulti) SuikaMulti.resyncFinish();
+  setTimeout(() => {
+    if ($('waitOverlay') && $('waitOverlay').classList.contains('show')) {
+      updateWaitSyncStatus('🟢 通信中・3秒ごとに結果を自動確認中', false);
+    }
+  }, 1500);
+};
+$('btnWaitHome').onclick = openHomeConfirm;
+$('btnHomeConfirmCancel').onclick = closeHomeConfirm;
+$('btnHomeConfirmOk').onclick = () => { closeHomeConfirm(); returnToTitle(); };
+$('homeConfirmOverlay').addEventListener('click', e => { if (e.target === $('homeConfirmOverlay')) closeHomeConfirm(); });
 $('btnRetry').onclick = () => {
   if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
   Audio.unlock(); closeRanking(); closeGiveup(); $('overOverlay').classList.remove('show');
@@ -1708,7 +1832,11 @@ function gameOver(immediate = false, reason = 'gameover') {
 
   if (gameMode === 'multi') {
     // 対戦モード：正確な最終スコアをPLAYER_FINISHで送信し、全員揃うまで待機画面を表示
-    if (window.SuikaMulti) SuikaMulti.reportMyFinish(score, reason);
+    victoryPromptOpen = false;
+    if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
+    if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
+    const finalReason = (multiRule === 'attack' && attackVictoryWon) ? 'win' : reason;
+    if (window.SuikaMulti) SuikaMulti.reportMyFinish(score, finalReason);
     if (window.SuikaMulti && SuikaMulti.phase === 'playing') {
       showWaitingOverlay();
     }
@@ -1923,7 +2051,7 @@ function loop(now) {
   if (!Number.isFinite(now)) now = performance.now();
   const dt = Math.max(0, Math.min(50, now - last));
   last = now;
-  const paused = rankOpen || giveupOpen || countdownActive;
+  const paused = rankOpen || giveupOpen || countdownActive || victoryPromptOpen || homeConfirmOpen;
   if (running && !over && !paused) {
     acc = Math.min(acc + dt, STEP * 4);
     while (acc >= STEP) {

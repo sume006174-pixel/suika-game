@@ -8,14 +8,19 @@ const NTFY_BASE = 'https://ntfy.sh/' + NTFY_TOPIC;
 const SSE_URL = NTFY_BASE + '/sse';
 
 const MAX_PLAYERS = 4;
-const CONNECT_TIMEOUT_MS = 5000; // 5秒以上接続が開かなければ自動クリーンリセット
-const HELLO_WAIT_MS = 2500;      // HELLO送信後2.5秒返事がなければ新ホスト開設
-const JOIN_VERIFY_MS = 5000;     // JOIN送信後5秒以内に合流できなければ自動リセット
-const AUTO_RESET_DELAY_MS = 1500;// 自動リセット後の再接続待機時間（1.5秒）
-const HEARTBEAT_MS = 20000;      // 20秒ごとのホスト生存確認
-const STATE_SYNC_MS = 2500;      // スコア＆詰まり度は2.5秒ごと・変化時のみ送信
-const TIMEOUT_MS = 80000;        // 80秒の余裕あるタイムアウト
-const POST_MIN_GAP = 350;        // 429対策：送信間隔の下限
+const CONNECT_TIMEOUT_MS = 5000;      // 5秒以上接続が開かなければ自動クリーンリセット
+const HELLO_WAIT_MS = 2500;           // HELLO送信後2.5秒返事がなければ新ホスト開設
+const JOIN_VERIFY_MS = 5000;          // JOIN送信後5秒以内に合流できなければ自動リセット
+const AUTO_RESET_DELAY_MS = 1500;     // 自動リセット後の再接続待機時間（1.5秒）
+const HEARTBEAT_MS = 20000;           // 20秒ごとのホスト生存確認
+const STATE_SYNC_MS = 2500;           // スコア＆詰まり度は2.5秒ごと・変化時のみ送信
+const FINISH_RESEND_MS = 3000;        // 終了確定後は結果受信まで3秒ごとにPLAYER_FINISHを再送
+const MATCH_RESULT_RETRY_MS = 1500;   // ホストはMATCH_RESULTを1.5秒後に1回念押し再送
+const GUEST_RESULT_FAILSAFE_MS = 3000;// ゲストは全員終了検知後3秒でMATCH_RESULT未着でも自動遷移
+const SSE_STALE_WAIT_MS = 9000;       // 待機中に9秒以上SSE反応がなければ自動再接続
+const POST_TIMEOUT_MS = 6000;         // fetchハング防止タイムアウト
+const TIMEOUT_MS = 80000;             // 80秒の余裕あるタイムアウト
+const POST_MIN_GAP = 350;             // 429対策：送信間隔の下限
 
 const RULES = {
   original: {
@@ -68,11 +73,18 @@ let matchReconnectTimer = null;
 let heartbeatTimer = null;
 let pruneTimer = null;
 let stateSyncTimer = null;
+let finishResendTimer = null;
+let matchResultRetryTimer = null;
 let timeEndFallbackTimer = null;
 let resultFallbackTimer = null;
 
 let pendingMyState = null;
 let lastSentState = { score: -1, fillBucket: -1, alive: true };
+let myFinishPayload = null;
+let lastMatchResultMsg = null;
+let lastResultReplyAt = 0;
+let lastSseActivityAt = 0;
+let attackVictoryNotified = false;
 
 // コールバック（game.js から登録）
 let hooks = {
@@ -81,6 +93,7 @@ let hooks = {
   onMatchStart: () => {},
   onOpponentsUpdate: () => {},
   onWaitingUpdate: () => {},
+  onAttackVictory: () => {},
   onForceFinish: () => {},
   onIncomingAttack: () => {},
   onMatchFinish: () => {},
@@ -138,11 +151,13 @@ function resetMultiplayerConnection(sendLeave = false) {
   joinVerifyTimer = clearTimer(joinVerifyTimer);
   autoResetTimer = clearTimer(autoResetTimer);
   matchReconnectTimer = clearTimer(matchReconnectTimer);
+  matchResultRetryTimer = clearTimer(matchResultRetryTimer);
   timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
   resultFallbackTimer = clearTimer(resultFallbackTimer);
   heartbeatTimer = clearTimer(heartbeatTimer, true);
   pruneTimer = clearTimer(pruneTimer, true);
   stateSyncTimer = clearTimer(stateSyncTimer, true);
+  finishResendTimer = clearTimer(finishResendTimer, true);
 
   sendQueue = [];
   sending = false;
@@ -158,6 +173,11 @@ function resetMultiplayerConnection(sendLeave = false) {
   players = [];
   pendingMyState = null;
   lastSentState = { score: -1, fillBucket: -1, alive: true };
+  myFinishPayload = null;
+  lastMatchResultMsg = null;
+  lastResultReplyAt = 0;
+  lastSseActivityAt = 0;
+  attackVictoryNotified = false;
 
   clientId = makeClientId();
 }
@@ -171,8 +191,8 @@ function enqueueSend(obj, onFail) {
     ts: Date.now(),
   }, obj);
 
-  if (payload.t === 'STATE') {
-    const idx = sendQueue.findIndex(q => q.payload.t === 'STATE');
+  if (payload.t === 'STATE' || payload.t === 'PLAYER_FINISH' || payload.t === 'MATCH_RESULT') {
+    const idx = sendQueue.findIndex(q => q.payload.t === payload.t);
     if (idx !== -1) sendQueue[idx] = { payload, gen, onFail };
     else sendQueue.push({ payload, gen, onFail });
   } else {
@@ -204,13 +224,15 @@ function drainSendQueue() {
   sending = true;
   lastPostAt = Date.now();
   const gen = item.gen;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const abortTid = ctrl ? setTimeout(() => ctrl.abort(), POST_TIMEOUT_MS) : null;
 
-  fetch(NTFY_BASE, {
+  fetch(NTFY_BASE, Object.assign({
     method: 'POST',
     mode: 'cors',
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     body: JSON.stringify(item.payload),
-  }).then(res => {
+  }, ctrl ? { signal: ctrl.signal } : {})).then(res => {
     if (gen !== connGen) return;
     if (res.status === 429) {
       if (item.payload.t !== 'STATE') sendQueue.unshift(item);
@@ -222,6 +244,7 @@ function drainSendQueue() {
     if (gen !== connGen) return;
     if (item.onFail) item.onFail();
   }).finally(() => {
+    if (abortTid) clearTimeout(abortTid);
     if (gen !== connGen) return;
     sending = false;
     if (sendQueue.length > 0) {
@@ -282,17 +305,28 @@ function openRealtimeSSE(isMatchReconnect = false) {
   es.onopen = () => {
     if (gen !== connGen || !active) return;
     connectWatchdogTimer = clearTimer(connectWatchdogTimer);
+    lastSseActivityAt = Date.now();
 
     if (phase === 'lobby') {
       hooks.onConnChange('ok', '🟢 接続中');
       startHelloDiscovery(gen);
     } else {
       hooks.onConnChange('ok', '🟢 接続中');
+      // 待機中に再接続が完了したら、即座に自分の確定終了情報を再送
+      if (phase === 'playing' && myFinishPayload) {
+        sendMyFinishNow();
+      }
     }
   };
 
+  es.addEventListener('keepalive', () => {
+    if (gen !== connGen || !active) return;
+    lastSseActivityAt = Date.now();
+  });
+
   es.onmessage = ev => {
     if (gen !== connGen || !active) return;
+    lastSseActivityAt = Date.now();
     try {
       const outer = JSON.parse(ev.data);
       if (!outer || outer.event !== 'message' || typeof outer.message !== 'string') return;
@@ -318,9 +352,15 @@ function openRealtimeSSE(isMatchReconnect = false) {
     if (gen !== connGen || !active) return;
     if (phase === 'lobby') {
       triggerAutoReset();
-    } else if (phase === 'playing') {
+    } else if (phase === 'playing' || phase === 'result') {
       hooks.onConnChange('reconnecting', '🟡 再接続中...');
-      if (!es || es.readyState === 2) scheduleMatchSSEReconnect(gen);
+      // iOS Safari等で半死状態(readyState 0/2)のまま固まるのを防ぐため確実に閉じ直して再接続
+      if (es) {
+        es.onopen = es.onmessage = es.onerror = null;
+        try { es.close(); } catch (_) {}
+        es = null;
+      }
+      scheduleMatchSSEReconnect(gen);
     }
   };
 }
@@ -329,9 +369,35 @@ function scheduleMatchSSEReconnect(gen) {
   if (matchReconnectTimer || gen !== connGen || !active) return;
   matchReconnectTimer = setTimeout(() => {
     matchReconnectTimer = null;
-    if (gen !== connGen || !active || phase !== 'playing') return;
+    if (gen !== connGen || !active || (phase !== 'playing' && phase !== 'result')) return;
     openRealtimeSSE(true);
-  }, 2500);
+  }, 2000);
+}
+
+function sendMyFinishNow() {
+  if (!active || phase !== 'playing' || !myFinishPayload) return;
+  enqueueSend(Object.assign({ t: 'PLAYER_FINISH' }, myFinishPayload));
+}
+
+function startFinishResendTimer() {
+  finishResendTimer = clearTimer(finishResendTimer, true);
+  const gen = connGen;
+  finishResendTimer = setInterval(() => {
+    if (gen !== connGen || !active || phase !== 'playing' || !myFinishPayload) {
+      finishResendTimer = clearTimer(finishResendTimer, true);
+      return;
+    }
+    // 待機中のSSE健全性チェック：切断や無応答（9秒以上SSE活動なし）を検知したら自動再接続
+    const sseBroken = !es || es.readyState !== 1;
+    const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > SSE_STALE_WAIT_MS);
+    if (sseBroken || sseStale) {
+      hooks.onConnChange('reconnecting', '🟡 通信を再接続中...');
+      openRealtimeSSE(true);
+    }
+    // 3秒ごとに自分の確定終了情報（PLAYER_FINISH）を再送
+    sendMyFinishNow();
+    evaluateMatchCompletion();
+  }, FINISH_RESEND_MS);
 }
 
 // ===== リアルタイム呼びかけ（HELLO → 2.5秒待機 → 新ホスト開設） =====
@@ -544,9 +610,10 @@ function handleMessage(msg) {
       return;
     }
 
-    // 確定イベント：各プレイヤーの正確な最終スコアを受信
+    // 確定イベント：各プレイヤーの正確な最終スコアを受信（3秒ごとの再送にも冪等対応）
     if (msg.t === 'PLAYER_FINISH' || msg.t === 'OVER') {
       const senderId = msg.clientId || msg.id;
+      if (!senderId || senderId === clientId) return;
       const p = players.find(x => x.id === senderId);
       if (p) {
         p.lastSeen = now;
@@ -557,6 +624,7 @@ function handleMessage(msg) {
         const wonSurvival = msg.reason === 'win';
         p.reason = msg.reason || 'gameover';
         p.alive = wonSurvival;
+        p.finishedAt = typeof msg.finishedAt === 'number' ? msg.finishedAt : (p.finishedAt || now);
         if (!p.finished) {
           p.finished = true;
           if (!wonSurvival) p.outOrder = ++outSeq;
@@ -595,9 +663,31 @@ function handleMessage(msg) {
     if (msg.t === 'MATCH_RESULT' || msg.t === 'FINISH') {
       if (msg.matchId === matchId) {
         const list = Array.isArray(msg.standings) ? msg.standings : computeStandings();
+        lastMatchResultMsg = {
+          t: 'MATCH_RESULT',
+          matchId: msg.matchId,
+          rule: msg.rule || selectedRule,
+          finishedAt: msg.finishedAt || now,
+          standings: list,
+        };
         finalizeMatch(list, msg.finishedAt || now);
       }
       return;
+    }
+    return;
+  }
+
+  // ===== リザルト表示中（phase === 'result'）=====
+  // 既にリザルトへ進んだ後で取り残された端末からPLAYER_FINISHが届いたら、確定済みMATCH_RESULTを再配信して救出
+  if (phase === 'result' && lastMatchResultMsg) {
+    if ((msg.t === 'PLAYER_FINISH' || msg.t === 'OVER') && msg.matchId === lastMatchResultMsg.matchId) {
+      const senderId = msg.clientId || msg.id;
+      if (senderId && senderId !== clientId && (now - lastResultReplyAt > 2000)) {
+        if (isHost() || (now - lastResultReplyAt > 4500)) {
+          lastResultReplyAt = now;
+          enqueueSend(Object.assign({}, lastMatchResultMsg));
+        }
+      }
     }
   }
 }
@@ -608,12 +698,18 @@ function beginMatch(msg) {
   joinVerifyTimer = clearTimer(joinVerifyTimer);
   resultFallbackTimer = clearTimer(resultFallbackTimer);
   timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
+  matchResultRetryTimer = clearTimer(matchResultRetryTimer);
+  finishResendTimer = clearTimer(finishResendTimer, true);
 
   phase = 'playing';
   matchId = msg.matchId;
   hostId = msg.hostId || hostId;
   selectedRule = RULES[msg.rule] ? msg.rule : 'original';
   outSeq = 0;
+  myFinishPayload = null;
+  lastMatchResultMsg = null;
+  lastResultReplyAt = 0;
+  attackVictoryNotified = false;
 
   const now = Date.now();
   players = msg.players.map(p => ({
@@ -624,6 +720,7 @@ function beginMatch(msg) {
     fill: 0,
     alive: true,
     finished: false,
+    finishedAt: 0,
     outOrder: 0,
     reason: '',
   }));
@@ -670,10 +767,14 @@ function evaluateMatchCompletion() {
   if (phase !== 'playing') return;
   const unfinished = players.filter(p => !p.finished);
 
-  // アタックモード：残り1人が生存確定した瞬間、その勝者端末に正確な最終スコア送信を促す
+  // アタックモード：自分だけが最後の生き残りになった瞬間、勝利確定を通知（即リザルトかスコア延長か選択可）
   if (selectedRule === 'attack' && unfinished.length === 1) {
-    if (unfinished[0].id === clientId) {
-      hooks.onForceFinish('win');
+    if (unfinished[0].id === clientId && !attackVictoryNotified) {
+      attackVictoryNotified = true;
+      hooks.onAttackVictory({
+        matchId,
+        players: getMatchPlayersSnapshot(),
+      });
     }
     return;
   }
@@ -683,22 +784,45 @@ function evaluateMatchCompletion() {
     const standings = computeStandings();
     const finishedAt = Date.now();
     if (isHost()) {
-      enqueueSend({
+      const resultMsg = {
         t: 'MATCH_RESULT',
         matchId,
         rule: selectedRule,
         finishedAt,
         standings,
-      });
+      };
+      lastMatchResultMsg = resultMsg;
+      lastResultReplyAt = finishedAt;
+      enqueueSend(Object.assign({}, resultMsg));
+
+      // 取りこぼし防止：1.5秒後にもう1回だけ同じmatchIdで念押し再送
+      const gen = connGen;
+      const savedMsg = Object.assign({}, resultMsg);
+      matchResultRetryTimer = clearTimer(matchResultRetryTimer);
+      matchResultRetryTimer = setTimeout(() => {
+        matchResultRetryTimer = null;
+        if (gen !== connGen || !active) return;
+        enqueueSend(Object.assign({}, savedMsg));
+      }, MATCH_RESULT_RETRY_MS);
+
       finalizeMatch(standings, finishedAt);
     } else if (!resultFallbackTimer) {
-      // ホストのMATCH_RESULT配信を待ちつつ、万一ホスト応答がない場合の安全フォールバック
+      // 二重の安全装置：全員のPLAYER_FINISHが揃ってから3秒経ってもMATCH_RESULTが届かなければ自動でリザルト遷移
       const gen = connGen;
       resultFallbackTimer = setTimeout(() => {
         resultFallbackTimer = null;
         if (gen !== connGen || phase !== 'playing') return;
-        finalizeMatch(computeStandings(), Date.now());
-      }, 2200);
+        const fallbackStandings = computeStandings();
+        const ts = Date.now();
+        lastMatchResultMsg = {
+          t: 'MATCH_RESULT',
+          matchId,
+          rule: selectedRule,
+          finishedAt: ts,
+          standings: fallbackStandings,
+        };
+        finalizeMatch(fallbackStandings, ts);
+      }, GUEST_RESULT_FAILSAFE_MS);
     }
   }
 }
@@ -710,8 +834,10 @@ function finalizeMatch(standings, finishedAt = Date.now()) {
   if (doneMatchId) finishedMatchIds.add(doneMatchId);
 
   stateSyncTimer = clearTimer(stateSyncTimer, true);
+  finishResendTimer = clearTimer(finishResendTimer, true);
   timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
   resultFallbackTimer = clearTimer(resultFallbackTimer);
+  myFinishPayload = null;
 
   // 順位番号を確実に補完
   const normalized = (standings || []).map((s, idx) => ({
@@ -738,7 +864,12 @@ function startStateSyncTimer() {
   stateSyncTimer = clearTimer(stateSyncTimer, true);
   const gen = connGen;
   stateSyncTimer = setInterval(() => {
-    if (gen !== connGen || phase !== 'playing' || !pendingMyState) return;
+    if (gen !== connGen || phase !== 'playing') return;
+    // プレイ中もSSEが切断または45秒以上無音なら自動再接続（相手のPLAYER_FINISH取りこぼし防止）
+    const sseBroken = !es || es.readyState !== 1;
+    const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 45000);
+    if (sseBroken || sseStale) openRealtimeSSE(true);
+    if (!pendingMyState) return;
     const me = getMe();
     if (me && me.finished) return; // 確定後はSTATEを送らない
     const { score, fill, alive } = pendingMyState;
@@ -900,37 +1031,47 @@ window.SuikaMulti = {
     pendingMyState = { score: sc, fill: fl, alive: !!alive };
   },
 
-  // 自分のゲームオーバー・ギブアップ・タイムアップ・生存勝利時に正確な最終スコアを確定送信
+  // 自分のゲームオーバー・ギブアップ・タイムアップ・生存勝利時に正確な最終スコアを確定送信（3秒ごとに定期再送）
   reportMyFinish(finalScore, reason = 'gameover') {
     if (phase !== 'playing') return;
     const me = getMe();
     const sc = Math.max(0, Math.floor(finalScore));
     const wonSurvival = reason === 'win';
+    const finishedAt = Date.now();
     if (me) {
-      if (me.finished) return;
+      if (me.finished) {
+        sendMyFinishNow();
+        evaluateMatchCompletion();
+        return;
+      }
       me.score = sc;
       me.alive = wonSurvival;
       me.finished = true;
+      me.finishedAt = finishedAt;
       me.reason = reason;
       if (!wonSurvival) me.outOrder = ++outSeq;
     }
     pendingMyState = { score: sc, fill: 100, alive: wonSurvival };
     lastSentState = { score: sc, fillBucket: 20, alive: wonSurvival };
-
-    enqueueSend({
-      t: 'PLAYER_FINISH',
+    myFinishPayload = {
       matchId,
       clientId,
       name: myName,
       score: sc,
+      finishedAt,
       reason,
-    });
+    };
+
+    // 通信が切れていれば即再接続を促しつつ、即時送信＆3秒ごとの定期再送を開始
+    if (!es || es.readyState !== 1) openRealtimeSSE(true);
+    sendMyFinishNow();
+    startFinishResendTimer();
 
     hooks.onOpponentsUpdate(getOpponents());
     hooks.onWaitingUpdate(getMatchPlayersSnapshot());
     evaluateMatchCompletion();
 
-    // タイムリミット終了時：万一相手の通信が途切れていても3.5秒後に確定
+    // タイムリミット終了時：万一相手の通信が途切れていても4秒後に確定
     if (reason === 'timeup' && !timeEndFallbackTimer) {
       const gen = connGen;
       timeEndFallbackTimer = setTimeout(() => {
@@ -938,8 +1079,26 @@ window.SuikaMulti = {
         if (gen !== connGen || phase !== 'playing') return;
         players.forEach(p => { if (!p.finished) { p.finished = true; p.reason = 'timeup'; } });
         evaluateMatchCompletion();
-      }, 3500);
+      }, 4000);
     }
+  },
+
+  // 待機画面「🔄 結果を再確認」用：SSEを確認・復帰し、自分の確定終了情報を今すぐ再送
+  resyncFinish() {
+    if (!active || phase !== 'playing') return false;
+    const sseBroken = !es || es.readyState !== 1;
+    const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 5000);
+    if (sseBroken || sseStale) {
+      hooks.onConnChange('reconnecting', '🟡 再接続して再確認中...');
+      openRealtimeSSE(true);
+    }
+    if (myFinishPayload) {
+      sendMyFinishNow();
+      startFinishResendTimer();
+    }
+    hooks.onWaitingUpdate(getMatchPlayersSnapshot());
+    evaluateMatchCompletion();
+    return true;
   },
 
   getWaitingSnapshot() {
@@ -976,16 +1135,21 @@ window.SuikaMulti = {
       return;
     }
     stateSyncTimer = clearTimer(stateSyncTimer, true);
+    finishResendTimer = clearTimer(finishResendTimer, true);
+    matchResultRetryTimer = clearTimer(matchResultRetryTimer);
     timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
     resultFallbackTimer = clearTimer(resultFallbackTimer);
+    myFinishPayload = null;
+    lastMatchResultMsg = null;
+    attackVictoryNotified = false;
     phase = 'lobby';
     matchId = null;
     const now = Date.now();
     players.forEach(p => {
-      p.score = 0; p.fill = 0; p.alive = true; p.finished = false; p.outOrder = 0; p.reason = ''; p.lastSeen = now;
+      p.score = 0; p.fill = 0; p.alive = true; p.finished = false; p.finishedAt = 0; p.outOrder = 0; p.reason = ''; p.lastSeen = now;
     });
     if (!players.some(p => p.id === clientId)) {
-      players.push({ id: clientId, name: myName, lastSeen: now, score: 0, fill: 0, alive: true, finished: false, outOrder: 0, reason: '' });
+      players.push({ id: clientId, name: myName, lastSeen: now, score: 0, fill: 0, alive: true, finished: false, finishedAt: 0, outOrder: 0, reason: '' });
     }
     if (!players.some(p => p.id === hostId)) electHost();
     if (isHost()) broadcastRoomState();
@@ -997,6 +1161,27 @@ window.SuikaMulti = {
     resetMultiplayerConnection(true);
   },
 };
+
+// 画面復帰・ネットワーク復帰時にSSEを即チェック＆終了済みならPLAYER_FINISHを即再送
+function handleForegroundRecovery() {
+  if (!active || phase !== 'playing') return;
+  const sseBroken = !es || es.readyState !== 1;
+  const sseStale = lastSseActivityAt > 0 && (Date.now() - lastSseActivityAt > 12000);
+  if (sseBroken || sseStale) {
+    hooks.onConnChange('reconnecting', '🟡 復帰・再接続中...');
+    openRealtimeSSE(true);
+  }
+  if (myFinishPayload) {
+    sendMyFinishNow();
+    startFinishResendTimer();
+    evaluateMatchCompletion();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') handleForegroundRecovery();
+});
+window.addEventListener('online', handleForegroundRecovery);
 
 window.addEventListener('pagehide', () => {
   if (active && navigator.sendBeacon) {

@@ -142,6 +142,21 @@ body.multi-active .tgl { width: 32px; height: 24px; border-radius: 8px; }
 }
 #spectateBanner.show { display: block; }
 
+#victoryBanner {
+  display: none; position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+  align-items: center; gap: 8px;
+  background: rgba(255, 248, 214, .96); border: 2px solid #e2a93b; color: #8c4d00;
+  font-size: 12px; font-weight: 900; padding: 5px 8px 5px 12px; border-radius: 999px;
+  white-space: nowrap; z-index: 8; box-shadow: 0 3px 10px rgba(140, 80, 10, .25);
+}
+#victoryBanner.show { display: flex; }
+#victoryBanner button {
+  font: inherit; font-size: 11px; font-weight: 900; color: #fff;
+  background: linear-gradient(#4ec565, #2b9a44); border: none; border-radius: 999px;
+  padding: 4px 10px; box-shadow: 0 2px 0 #1e6e30; cursor: pointer; touch-action: manipulation;
+}
+#victoryBanner button:active { transform: translateY(1px); box-shadow: 0 1px 0 #1e6e30; }
+
 /* ===== アタックバー（アタックモード専用） ===== */
 #attackBar {
   display: none; flex: none; height: 46px; margin-bottom: 4px;
@@ -316,9 +331,14 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .subbtn.resetbtn { background: #eef7ff; border-color: #5c9ed6; color: #1e5a94; box-shadow: 0 3px 0 #427db0; }
 .subbtn.resetbtn:active { box-shadow: 0 1px 0 #427db0; }
 
-/* ===== 先行終了時の待機モーダル ===== */
+/* ===== 先行終了時の待機モーダル & 勝利確定モーダル ===== */
 #waitOverlay { z-index: 15; }
-.wait-card { padding: 20px 18px 18px; }
+#victoryOverlay { z-index: 18; }
+#homeConfirmOverlay { z-index: 22; }
+.victory-card { padding: 20px 18px 18px; }
+.victory-card h2 { font-size: 18px; color: #257239; margin-bottom: 8px; }
+.victory-card p { font-size: 12.5px; margin-bottom: 10px; }
+.wait-card { padding: 18px 16px 16px; }
 .wait-card h2 { font-size: 18px; color: #8c5222; margin-bottom: 8px; }
 .wait-myscore {
   font-size: 13px; font-weight: 800; color: #8c5222;
@@ -326,7 +346,7 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
   padding: 6px 12px; margin-bottom: 10px; display: inline-block;
 }
 .wait-myscore b { font-size: 22px; color: #e2682a; margin-left: 6px; font-variant-numeric: tabular-nums; }
-.wait-list { list-style: none; display: flex; flex-direction: column; gap: 6px; text-align: left; margin-bottom: 10px; }
+.wait-list { list-style: none; display: flex; flex-direction: column; gap: 6px; text-align: left; margin-bottom: 8px; }
 .wait-row {
   display: flex; align-items: center; gap: 8px;
   padding: 7px 10px; border-radius: 10px;
@@ -338,7 +358,17 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .wait-badge { flex: none; font-size: 10px; font-weight: 900; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
 .wait-badge.playing { background: #e3f7e8; color: #257239; }
 .wait-badge.done { background: #e8ded2; color: #7a6857; }
-.wait-hint { font-size: 11px !important; color: #9c6b3e; margin-bottom: 0 !important; }
+.wait-sync {
+  font-size: 11px; font-weight: 800; color: #257239;
+  background: #eefaf0; border: 1.5px solid #9bd1a7; border-radius: 999px;
+  padding: 3px 10px; display: inline-block; margin-bottom: 6px;
+}
+.wait-sync.warn { color: #9c5b00; background: #fff4d6; border-color: #e6b44c; }
+.wait-hint { font-size: 11px !important; color: #9c6b3e; margin-bottom: 10px !important; }
+.wait-actions { display: flex; gap: 8px; margin-top: 2px; }
+.wait-actions .subbtn { flex: 1; padding: 9px 8px; font-size: 12.5px; white-space: nowrap; }
+.result-subrow { display: flex; gap: 8px; width: 100%; }
+.result-subrow .subbtn { flex: 1; padding: 9px 8px; font-size: 13px; white-space: nowrap; }
 
 /* ===== 対戦リザルト画面 ===== */
 .result-card { padding: 18px 16px 16px; }
