@@ -28,12 +28,14 @@ function doGet(e) {
     const type = e && e.parameter && e.parameter.type ? String(e.parameter.type) : 'score';
     if (type === 'matches') {
       const matchSheet = ensureMatchSheet_();
+      const totalMatches = Math.max(0, matchSheet.getLastRow() - 1);
       const matches = getRecentMatches_(matchSheet, MAX_MATCHES);
-      return jsonResponse_({ ok: true, matches: matches });
+      return jsonResponse_({ ok: true, total: totalMatches, matches: matches });
     }
     const sheet = ensureSheet_();
-    const topList = getTopRanking_(sheet, MAX_TOP);
-    return jsonResponse_({ ok: true, top10: topList });
+    const allRows = readAllRows_(sheet);
+    const topList = sortAndSliceRanking_(allRows, MAX_TOP);
+    return jsonResponse_({ ok: true, total: allRows.length, top10: topList });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
   }
@@ -106,16 +108,17 @@ function handleScorePost_(body) {
     sheet.getRange(nextRow, 1, 1, 5).setValues([[targetId, name, score, dateStr, nowIso]]);
   }
 
-  const top10 = getTopRanking_(sheet, MAX_TOP);
+  const freshRows = readAllRows_(sheet);
+  const topList = sortAndSliceRanking_(freshRows, MAX_TOP);
   let rank = 0;
-  for (let i = 0; i < top10.length; i++) {
-    if (top10[i].id === targetId) {
+  for (let i = 0; i < topList.length; i++) {
+    if (topList[i].id === targetId) {
       rank = i + 1;
       break;
     }
   }
 
-  return jsonResponse_({ ok: true, duplicate: isDuplicate, rank: rank, top10: top10 });
+  return jsonResponse_({ ok: true, duplicate: isDuplicate, rank: rank, total: freshRows.length, top10: topList });
 }
 
 function ensureSheet_() {
@@ -156,8 +159,7 @@ function readAllRows_(sheet) {
   return list;
 }
 
-function getTopRanking_(sheet, limit) {
-  const rows = readAllRows_(sheet);
+function sortAndSliceRanking_(rows, limit) {
   rows.sort(function (a, b) {
     if (b.score !== a.score) return b.score - a.score;
     return a.order - b.order;
@@ -165,6 +167,10 @@ function getTopRanking_(sheet, limit) {
   return rows.slice(0, limit).map(function (r) {
     return { id: r.id, name: r.name, score: r.score, date: r.date };
   });
+}
+
+function getTopRanking_(sheet, limit) {
+  return sortAndSliceRanking_(readAllRows_(sheet), limit);
 }
 
 // ============================================================

@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=17">
+<link rel="stylesheet" href="style.css?v=18">
 </head>
 <body>
 <div id="app">
@@ -230,12 +230,13 @@
           </label>
           <span id="rankModeBadge" class="rank-mode">ローカル</span>
         </div>
+        <div id="rankCountMeta" class="list-meta">全0件中 100位まで表示</div>
         <ol id="rankList" class="rank-list"></ol>
       </div>
 
       <div id="panelMatch" class="tab-panel">
         <div class="match-toprow">
-          <span class="match-caption">直近100戦の記録</span>
+          <span id="matchCaption" class="match-caption">全0戦中 最新100戦まで表示</span>
           <span id="matchModeBadge" class="rank-mode">📱 端末内</span>
         </div>
         <div id="matchSummary" class="match-summary"></div>
@@ -271,7 +272,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=17"></script>
-<script src="game.js?v=17"></script>
+<script src="multi.js?v=18"></script>
+<script src="game.js?v=18"></script>
 </body>
 </html>

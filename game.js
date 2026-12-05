@@ -344,6 +344,7 @@ const Audio = {
 const MAX_RANK = 100;
 let lastRankEntryId = null;
 let remoteRanking = null;
+let remoteRankingTotal = null;
 let rankingMode = 'local'; // 'online' | 'loading' | 'local'
 
 function hasRemoteApi() {
@@ -455,12 +456,14 @@ async function fetchSharedRanking() {
       : (data && Array.isArray(data.top100) ? data.top100 : (data && Array.isArray(data.top10) ? data.top10 : null));
     if (!rawList) throw new Error('Invalid payload');
     remoteRanking = normalizeRankingList(rawList);
+    remoteRankingTotal = (data && typeof data.total === 'number' && data.total >= remoteRanking.length) ? Math.floor(data.total) : remoteRanking.length;
     rankingMode = 'online';
     updateRankBadge();
     return remoteRanking;
   } catch (_) {
     // 通信エラー・オフライン時はローカルランキングへ自動フォールバック
     remoteRanking = null;
+    remoteRankingTotal = null;
     rankingMode = 'local';
     updateRankBadge();
     return loadLocalRanking();
@@ -499,6 +502,7 @@ async function submitScoreToRanking(sc) {
     const resList = data && Array.isArray(data.top100) ? data.top100 : (data && Array.isArray(data.top10) ? data.top10 : null);
     if (resList) {
       remoteRanking = normalizeRankingList(resList);
+      remoteRankingTotal = (data && typeof data.total === 'number' && data.total >= remoteRanking.length) ? Math.floor(data.total) : remoteRanking.length;
       rankingMode = 'online';
       updateRankBadge();
       const idx = remoteRanking.findIndex(x => x.id === entry.id);
@@ -518,6 +522,7 @@ async function submitScoreToRanking(sc) {
 // ===== 対戦戦歴（オンライン共有 & ローカル併用・直近100戦） =====
 const MAX_MATCHES = 100;
 let remoteMatches = null;
+let remoteMatchesTotal = null;
 let matchMode = 'local'; // 'online' | 'loading' | 'local'
 let activeModalTab = 'score'; // 'score' | 'match'
 const savedMatchIds = new Set();
@@ -609,11 +614,13 @@ async function fetchSharedMatches() {
     const data = await res.json();
     if (!data || !Array.isArray(data.matches)) throw new Error('No matches field');
     remoteMatches = mergeMatchLists(data.matches, []);
+    remoteMatchesTotal = (typeof data.total === 'number' && data.total >= remoteMatches.length) ? Math.floor(data.total) : remoteMatches.length;
     matchMode = 'online';
     updateMatchBadge();
     return loadMatches();
   } catch (_) {
     remoteMatches = null;
+    remoteMatchesTotal = null;
     matchMode = 'local';
     updateMatchBadge();
     return loadLocalMatches();
@@ -1100,16 +1107,21 @@ function drop() {
   resetAutoDropGauge();
 }
 
-// iOSのズーム・スクロール抑止（ランキング一覧内の縦スクロールと入力欄操作は許可）
+// iOSのズーム・スクロール抑止（ランキング一覧・戦歴一覧・入力欄の操作は確実に許可）
+function getTouchEl(target) {
+  return target && target.nodeType === 1 ? target : (target && target.parentElement ? target.parentElement : null);
+}
 ['gesturestart', 'gesturechange', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
 document.addEventListener('touchmove', e => {
-  if (e.target && e.target.closest && (e.target.closest('.rank-list') || e.target.closest('.match-list') || e.target.closest('.match-summary') || e.target.closest('input'))) return;
+  const el = getTouchEl(e.target);
+  if (el && el.closest && el.closest('.rank-list, .match-list, .match-summary, input')) return;
   e.preventDefault();
 }, { passive: false });
 let lastTouch = 0;
 document.addEventListener('touchend', e => {
   const n = Date.now();
-  if (n - lastTouch < 350 && (!e.target || !e.target.closest || !e.target.closest('button, input, label'))) e.preventDefault();
+  const el = getTouchEl(e.target);
+  if (n - lastTouch < 350 && (!el || !el.closest || !el.closest('button, input, label, .rank-list, .match-list'))) e.preventDefault();
   lastTouch = n;
 }, { passive: false });
 
@@ -1152,6 +1164,9 @@ function renderRanking() {
   ul.innerHTML = '';
   updateRankBadge();
   const list = loadRanking();
+  const totalCount = remoteRanking !== null && remoteRankingTotal !== null ? Math.max(remoteRankingTotal, list.length) : list.length;
+  const meta = $('rankCountMeta');
+  if (meta) meta.textContent = `全${totalCount}件中 ${MAX_RANK}位まで表示`;
   const medals = ['🥇', '🥈', '🥉'];
   const displayCount = Math.min(MAX_RANK, Math.max(10, list.length));
   for (let i = 0; i < displayCount; i++) {
@@ -1213,6 +1228,9 @@ function renderMatchHistory() {
   if (!ul || !sumEl) return;
   updateMatchBadge();
   const list = loadMatches();
+  const totalMatches = remoteMatches !== null && remoteMatchesTotal !== null ? Math.max(remoteMatchesTotal, list.length) : list.length;
+  const cap = $('matchCaption');
+  if (cap) cap.textContent = `全${totalMatches}戦中 最新${MAX_MATCHES}戦まで表示`;
 
   // ニックネーム別の通算勝利数・勝敗サマリーを集計
   const stats = new Map();

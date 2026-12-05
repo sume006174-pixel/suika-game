@@ -3,7 +3,7 @@ html, body {
   width: 100%; height: 100%;
   overflow: hidden; position: fixed; top: 0; right: 0; bottom: 0; left: 0;
   overscroll-behavior: none;
-  touch-action: none;
+  touch-action: manipulation;
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
   -webkit-text-size-adjust: 100%;
@@ -116,8 +116,8 @@ body.multi-active .tgl { width: 32px; height: 24px; border-radius: 8px; }
 .tgl.off svg { color: #999; }
 
 /* ===== ステージ ===== */
-#stage { flex: 1; min-height: 0; position: relative; margin: 4px 0; }
-#game { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; display: block; }
+#stage { flex: 1; min-height: 0; position: relative; margin: 4px 0; touch-action: none; }
+#game { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 
 #battleAlert {
   position: absolute; top: 10px; left: 50%;
@@ -441,8 +441,8 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .nick-input:focus { background: rgba(255,255,255,.75); }
 
 /* ランキング & 対戦戦歴ポップアップ */
-.rank-card { padding: 14px 14px 14px; }
-.modal-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.rank-card { padding: 14px 14px 14px; max-height: 90dvh; display: flex; flex-direction: column; }
+.modal-tabs { display: flex; gap: 6px; margin-bottom: 10px; flex: none; }
 .modal-tab {
   flex: 1; font: inherit; font-size: 13px; font-weight: 900;
   padding: 8px 6px; border-radius: 12px; border: 2px solid #d5ab78;
@@ -452,14 +452,19 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
   background: linear-gradient(#ff9b4a, #e8682a); border-color: #c7531c; color: #fff;
   box-shadow: 0 2px 0 #a84214;
 }
-.tab-panel { display: none; }
+.tab-panel { display: none; min-height: 0; }
 .tab-panel.active { display: block; }
+.list-meta {
+  font-size: 11px; font-weight: 800; color: #9c6b3e;
+  text-align: right; margin: 0 2px 5px;
+}
 
 .match-toprow { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .match-caption { font-size: 11.5px; font-weight: 900; color: #8c5222; }
 .match-summary {
   display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px;
   max-height: 62px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 .win-chip {
   font-size: 11px; font-weight: 900; color: #6b3f1d;
@@ -470,7 +475,7 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .match-list {
   list-style: none; text-align: left;
   display: flex; flex-direction: column; gap: 6px;
-  max-height: 46dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  max-height: 52dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
   overscroll-behavior: contain;
   padding: 2px 1px;
 }
@@ -516,7 +521,7 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .rank-list {
   list-style: none; text-align: left;
   display: flex; flex-direction: column; gap: 4px;
-  max-height: 55dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  max-height: 52dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
   overscroll-behavior: contain;
   padding: 2px 1px;
 }
