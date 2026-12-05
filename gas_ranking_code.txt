@@ -15,13 +15,13 @@
  */
 
 const MAX_TOP = 100;
-const MAX_MATCHES = 30;
+const MAX_MATCHES = 100;
 const MATCH_SHEET_NAME = '対戦履歴';
 
 /**
  * GETリクエスト
  * - 通常（パラメータなし / ?type=score）：上位100件の個人スコアランキングを返す
- * - ?type=matches：直近30件の対戦戦歴を新しい順で返す
+ * - ?type=matches：直近100件の対戦戦歴を新しい順で返す
  */
 function doGet(e) {
   try {
@@ -41,7 +41,7 @@ function doGet(e) {
 
 /**
  * POSTリクエスト
- * - body.type === "match"：「対戦履歴」シートへ対戦戦歴を保存（matchId重複防止）し、最新30件を返す
+ * - body.type === "match"：「対戦履歴」シートへ対戦戦歴を保存（matchId重複防止）し、最新100件を返す
  * - その他（従来どおり）：1シート目へ個人スコアを登録し、上位100件と順位を返す
  * ※フロント側からは CORS 回避のため Content-Type: text/plain で JSON 文字列が送られます
  */

@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 <div id="app">
@@ -94,6 +94,7 @@
       <div class="mode-btns">
         <button id="btnStart" class="bigbtn" type="button">🍉 1人で遊ぶ</button>
         <button id="btnMulti" class="bigbtn multibtn" type="button">👥 みんなで対戦（2〜4人）</button>
+        <button id="btnStartRank" class="subbtn" type="button">🏆 ランキング・対戦戦歴</button>
       </div>
     </div>
   </div>
@@ -214,7 +215,7 @@
 
       <div id="panelMatch" class="tab-panel">
         <div class="match-toprow">
-          <span class="match-caption">直近30戦の記録</span>
+          <span class="match-caption">直近100戦の記録</span>
           <span id="matchModeBadge" class="rank-mode">📱 端末内</span>
         </div>
         <div id="matchSummary" class="match-summary"></div>
@@ -250,7 +251,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=15"></script>
-<script src="game.js?v=15"></script>
+<script src="multi.js?v=16"></script>
+<script src="game.js?v=16"></script>
 </body>
 </html>

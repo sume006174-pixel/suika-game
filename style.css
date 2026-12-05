@@ -441,6 +441,7 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
   list-style: none; text-align: left;
   display: flex; flex-direction: column; gap: 6px;
   max-height: 46dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  overscroll-behavior: contain;
   padding: 2px 1px;
 }
 .match-empty {

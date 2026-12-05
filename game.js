@@ -515,7 +515,8 @@ async function submitScoreToRanking(sc) {
   }
 }
 
-// ===== 対戦戦歴（オンライン共有 & ローカル併用・直近30戦） =====
+// ===== 対戦戦歴（オンライン共有 & ローカル併用・直近100戦） =====
+const MAX_MATCHES = 100;
 let remoteMatches = null;
 let matchMode = 'local'; // 'online' | 'loading' | 'local'
 let activeModalTab = 'score'; // 'score' | 'match'
@@ -560,7 +561,7 @@ function mergeMatchLists(primary, secondary) {
   add(secondary);
   return Array.from(map.values())
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
-    .slice(0, 30);
+    .slice(0, MAX_MATCHES);
 }
 
 function loadLocalMatches() {
@@ -1731,6 +1732,7 @@ syncBtns();
 initNicknameInputs();
 
 $('btnRank').onclick = () => openRanking('score');
+$('btnStartRank').onclick = () => { if ($('nickStart')) saveNickname($('nickStart').value); openRanking('score'); };
 $('btnOverRank').onclick = () => openRanking('score');
 $('tabScore').onclick = () => setModalTab('score');
 $('tabMatch').onclick = () => setModalTab('match');
