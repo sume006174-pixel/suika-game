@@ -10,17 +10,17 @@
  *    - 初回時：種類「ウェブアプリ」、実行ユーザー「自分」、アクセスできるユーザー「全員」でデプロイし、URLを game.js の RANKING_API_URL に貼ります。
  *
  * 【シート構成（自動作成）】
- * - 1シート目：個人スコアTOP 10（従来のフォーマットと100%互換）
+ * - 1シート目：個人スコアTOP 100（従来のフォーマットと100%互換）
  * - 「対戦履歴」シート：マルチ対戦の戦歴を自動保存（シートが無ければ自動作成）
  */
 
-const MAX_TOP = 10;
+const MAX_TOP = 100;
 const MAX_MATCHES = 30;
 const MATCH_SHEET_NAME = '対戦履歴';
 
 /**
  * GETリクエスト
- * - 通常（パラメータなし / ?type=score）：上位10件の個人スコアランキングを返す
+ * - 通常（パラメータなし / ?type=score）：上位100件の個人スコアランキングを返す
  * - ?type=matches：直近30件の対戦戦歴を新しい順で返す
  */
 function doGet(e) {
@@ -32,8 +32,8 @@ function doGet(e) {
       return jsonResponse_({ ok: true, matches: matches });
     }
     const sheet = ensureSheet_();
-    const top10 = getTopRanking_(sheet, MAX_TOP);
-    return jsonResponse_({ ok: true, top10: top10 });
+    const topList = getTopRanking_(sheet, MAX_TOP);
+    return jsonResponse_({ ok: true, top10: topList });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
   }
@@ -42,7 +42,7 @@ function doGet(e) {
 /**
  * POSTリクエスト
  * - body.type === "match"：「対戦履歴」シートへ対戦戦歴を保存（matchId重複防止）し、最新30件を返す
- * - その他（従来どおり）：1シート目へ個人スコアを登録し、上位10件と順位を返す
+ * - その他（従来どおり）：1シート目へ個人スコアを登録し、上位100件と順位を返す
  * ※フロント側からは CORS 回避のため Content-Type: text/plain で JSON 文字列が送られます
  */
 function doPost(e) {

@@ -456,10 +456,11 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
   list-style: none; text-align: left;
   display: flex; flex-direction: column; gap: 4px;
   max-height: 55dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  overscroll-behavior: contain;
   padding: 2px 1px;
 }
 .rank-row {
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center; gap: 5px;
   padding: 5px 8px; border-radius: 10px;
   background: rgba(255, 245, 224, .85); border: 1.5px solid #e2c298;
   font-size: 12.5px; font-weight: 800; white-space: nowrap;
@@ -471,10 +472,10 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
   border-color: #e8682a; box-shadow: 0 0 0 2px rgba(232, 104, 42, .25);
 }
 .rank-pos {
-  width: 48px; flex: none; white-space: nowrap;
+  width: 54px; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums;
   font-weight: 900; color: #8c5222; text-align: left; font-size: 12.5px; line-height: 1.2;
 }
-.rank-pos.no-medal { padding-left: 16px; }
+.rank-pos.no-medal { padding-left: 12px; }
 .rank-name {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12.5px; font-weight: 800; color: #6b3f1d;

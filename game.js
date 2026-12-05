@@ -331,7 +331,8 @@ const Audio = {
   setSe(on) { this.seOn = on; try { localStorage.setItem('suika_se', on ? '1' : '0'); } catch (_) {} },
 };
 
-// ===== スコアランキング（オンライン共有 & ローカルフォールバック・TOP 10） =====
+// ===== スコアランキング（オンライン共有 & ローカルフォールバック・TOP 100） =====
+const MAX_RANK = 100;
 let lastRankEntryId = null;
 let remoteRanking = null;
 let rankingMode = 'local'; // 'online' | 'loading' | 'local'
@@ -386,7 +387,7 @@ function normalizeRankingList(arr) {
       date: typeof x.date === 'string' && x.date ? x.date : formatDate(),
     }))
     .sort((a, b) => b.score - a.score)
-    .slice(0, 10);
+    .slice(0, MAX_RANK);
 }
 
 function loadLocalRanking() {
@@ -407,9 +408,9 @@ function saveLocalEntry(entry) {
   const list = loadLocalRanking();
   list.push(entry);
   list.sort((a, b) => b.score - a.score);
-  const top10 = list.slice(0, 10);
-  try { localStorage.setItem(RANK_KEY, JSON.stringify(top10)); } catch (_) {}
-  const idx = top10.findIndex(x => x.id === entry.id);
+  const topList = list.slice(0, MAX_RANK);
+  try { localStorage.setItem(RANK_KEY, JSON.stringify(topList)); } catch (_) {}
+  const idx = topList.findIndex(x => x.id === entry.id);
   return idx !== -1 ? idx + 1 : 0;
 }
 
@@ -440,7 +441,9 @@ async function fetchSharedRanking() {
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    const rawList = Array.isArray(data) ? data : (data && Array.isArray(data.top10) ? data.top10 : null);
+    const rawList = Array.isArray(data)
+      ? data
+      : (data && Array.isArray(data.top100) ? data.top100 : (data && Array.isArray(data.top10) ? data.top10 : null));
     if (!rawList) throw new Error('Invalid payload');
     remoteRanking = normalizeRankingList(rawList);
     rankingMode = 'online';
@@ -484,12 +487,13 @@ async function submitScoreToRanking(sc) {
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    if (data && Array.isArray(data.top10)) {
-      remoteRanking = normalizeRankingList(data.top10);
+    const resList = data && Array.isArray(data.top100) ? data.top100 : (data && Array.isArray(data.top10) ? data.top10 : null);
+    if (resList) {
+      remoteRanking = normalizeRankingList(resList);
       rankingMode = 'online';
       updateRankBadge();
       const idx = remoteRanking.findIndex(x => x.id === entry.id);
-      const sharedRank = idx !== -1 ? idx + 1 : (typeof data.rank === 'number' && data.rank >= 1 && data.rank <= 10 ? data.rank : 0);
+      const sharedRank = idx !== -1 ? idx + 1 : (typeof data.rank === 'number' && data.rank >= 1 && data.rank <= MAX_RANK ? data.rank : 0);
       lastRankEntryId = sharedRank > 0 ? entry.id : null;
       return { rank: sharedRank, online: true };
     }
@@ -1106,7 +1110,7 @@ function updateRankBadge() {
   const b = $('rankModeBadge');
   if (!b) return;
   if (rankingMode === 'online') {
-    b.textContent = '🌐 共有TOP10';
+    b.textContent = '🌐 共有TOP100';
     b.classList.add('online');
   } else if (rankingMode === 'loading') {
     b.textContent = '更新中...';
@@ -1124,7 +1128,8 @@ function renderRanking() {
   updateRankBadge();
   const list = loadRanking();
   const medals = ['🥇', '🥈', '🥉'];
-  for (let i = 0; i < 10; i++) {
+  const displayCount = Math.min(MAX_RANK, Math.max(10, list.length));
+  for (let i = 0; i < displayCount; i++) {
     const item = list[i];
     const li = document.createElement('li');
     li.className = 'rank-row' + (i < 3 ? ' top' + (i + 1) : '') + (!item ? ' empty' : '') + (item && item.id && item.id === lastRankEntryId ? ' current' : '');
@@ -1516,7 +1521,7 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
   if (title) title.textContent = myRank === 1 ? '🎉 優勝！1位おめでとう！' : `🏆 対戦リザルト（${myRank || '-'}位）`;
   $('resultOverlay').classList.add('show');
 
-  // 対戦終了時：各自の確定最終スコアをTOP 10ランキングへ反映（先にギブアップした人もここで反映）
+  // 対戦終了時：各自の確定最終スコアをTOP 100ランキングへ反映（先にギブアップした人もここで反映）
   const myEntry = (standings || []).find(s => s.id === myId);
   if (myEntry && myEntry.score > 0) {
     if (myEntry.score > best) {
@@ -1684,7 +1689,7 @@ $('btnRetry').onclick = () => {
 function updateRankInBanner(rank) {
   const rankEl = $('rankInMsg');
   if (!rankEl) return;
-  if (rank >= 1 && rank <= 10) {
+  if (rank >= 1 && rank <= MAX_RANK) {
     rankEl.textContent = `🏆 ${rank}位にランクイン！`;
     rankEl.classList.add('show');
   } else {
