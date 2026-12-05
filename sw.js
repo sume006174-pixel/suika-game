@@ -1,9 +1,10 @@
-const CACHE_NAME = 'suika-v10';
+const CACHE_NAME = 'suika-v11';
 const FILES = [
   './',
   './index.html',
-  './style.css?v=10',
-  './game.js?v=10',
+  './style.css?v=11',
+  './multi.js?v=11',
+  './game.js?v=11',
   './lib/matter.min.js',
   './manifest.json',
   './icons/icon-192.png',
@@ -29,7 +30,7 @@ self.addEventListener('activate', e => {
   self.clients.claim();
 });
 
-// 同一オリジンの静的ファイルのみ対象とし、外部API（Google Apps Script等）は直接通信させる
+// 同一オリジンの静的ファイルのみ対象とし、外部API（Google Apps Script / ntfy.sh）は直接通信させる
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);

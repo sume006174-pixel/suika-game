@@ -13,16 +13,23 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <div id="app">
+  <!-- 対戦中のみ表示：他プレイヤー（最大3人）の状況バー -->
+  <section id="oppBar" aria-label="対戦相手の状況"></section>
+
   <header id="hud">
     <div class="scorebox">
       <div class="score-main">
-        <div class="label">SCORE</div>
+        <div class="score-top-row">
+          <div class="label">SCORE</div>
+          <div id="battleTimer" class="battle-timer">5:00</div>
+        </div>
         <div id="score">0</div>
-        <div class="best">BEST <span id="best">0</span></div>
+        <div class="best" id="bestRow">BEST <span id="best">0</span></div>
+        <div class="battle-rule-tag" id="battleRuleTag"></div>
       </div>
       <div class="hud-actions">
         <button id="btnRank" class="rankbtn" type="button" aria-label="スコアランキング">
@@ -47,25 +54,92 @@
 
   <main id="stage">
     <canvas id="game"></canvas>
+    <div id="battleAlert" role="status" aria-live="assertive"></div>
+    <div id="spectateBanner">👀 決着待ち… 他プレイヤーの結果を待機中</div>
   </main>
+
+  <!-- アタックモード時のみ表示：ゲージ・ストック・アタックボタン -->
+  <section id="attackBar" aria-label="アタック操作">
+    <div class="atk-gauge-wrap">
+      <div class="atk-title">シンカ <span id="atkCount">0/5</span></div>
+      <div id="atkPips" class="atk-pips">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+    </div>
+    <div class="atk-stocks">
+      <div class="atk-slot"><canvas id="atkSlot0" width="64" height="64"></canvas></div>
+      <div class="atk-slot"><canvas id="atkSlot1" width="64" height="64"></canvas></div>
+    </div>
+    <button id="btnAttack" class="atk-btn" type="button" disabled>⚡ アタック！</button>
+  </section>
 
   <footer id="ringbox">
     <div class="label">シンカ<br>の輪</div>
     <canvas id="ring"></canvas>
   </footer>
 
+  <!-- タイトル（モード選択） -->
   <div id="startOverlay" class="overlay show">
-    <div class="card">
+    <div class="card start-card">
       <h1><span>スイカ</span>ゲーム</h1>
       <p>指で左右になぞって位置を決め、<br>離すとフルーツが落ちるよ！</p>
       <label class="nick-box" for="nickStart">
         <span class="nick-label">なまえ</span>
         <input id="nickStart" class="nick-input" type="text" maxlength="10" placeholder="ゲスト" autocomplete="nickname">
       </label>
-      <button id="btnStart" class="bigbtn" type="button">はじめる</button>
+      <div class="mode-btns">
+        <button id="btnStart" class="bigbtn" type="button">🍉 1人で遊ぶ</button>
+        <button id="btnMulti" class="bigbtn multibtn" type="button">👥 みんなで対戦（2〜4人）</button>
+      </div>
     </div>
   </div>
 
+  <!-- 対戦ロビー -->
+  <div id="lobbyOverlay" class="overlay">
+    <div class="card lobby-card">
+      <div class="lobby-head">
+        <h2>👥 対戦ロビー</h2>
+        <span id="lobbyStatus" class="conn-pill">接続中...</span>
+      </div>
+      <div class="lobby-section">
+        <div class="lobby-label">参加者（<span id="lobbyCount">1</span>/4人）</div>
+        <ul id="lobbyPlayers" class="lobby-players"></ul>
+      </div>
+      <div class="lobby-section">
+        <div class="lobby-label">対戦ルール <span id="lobbyRuleNote" class="rule-note">（ホストが選択）</span></div>
+        <div id="ruleTabs" class="rule-tabs">
+          <button class="rule-tab active" type="button" data-rule="original">🍉 オリジナル</button>
+          <button class="rule-tab" type="button" data-rule="timelimit">⏱ タイムリミット</button>
+          <button class="rule-tab" type="button" data-rule="attack">⚡ アタック</button>
+        </div>
+        <div id="ruleDesc" class="rule-desc">通常ルールでスコア勝負！全員終了または逆転不可で決着。</div>
+      </div>
+      <div class="lobby-actions">
+        <button id="btnMatchStart" class="bigbtn multibtn" type="button" disabled>2人以上集まると開始できます</button>
+        <button id="btnLobbyBack" class="subbtn" type="button">タイトルへ戻る</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 開始カウントダウン -->
+  <div id="countdownOverlay" class="overlay countdown-ov">
+    <div id="countdownText" class="countdown-num">3</div>
+  </div>
+
+  <!-- 対戦リザルト -->
+  <div id="resultOverlay" class="overlay">
+    <div class="card result-card">
+      <h2 id="resultTitle">🏆 対戦リザルト</h2>
+      <div id="resultRuleBadge" class="result-rule"></div>
+      <ol id="resultList" class="result-list"></ol>
+      <div class="over-actions">
+        <button id="btnRematch" class="bigbtn multibtn" type="button">もう1回対戦（ロビーへ戻る）</button>
+        <button id="btnResultHome" class="subbtn" type="button">タイトルへ戻る</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1人用ゲームオーバー -->
   <div id="overOverlay" class="overlay">
     <div class="card">
       <h2>ゲームオーバー</h2>
@@ -76,10 +150,12 @@
       <div class="over-actions">
         <button id="btnOverRank" class="subbtn" type="button">🏆 ランキングを見る</button>
         <button id="btnRetry" class="bigbtn" type="button">もう一度あそぶ</button>
+        <button id="btnOverHome" class="textbtn" type="button">タイトルへ戻る</button>
       </div>
     </div>
   </div>
 
+  <!-- 1人用TOP 10ランキング -->
   <div id="rankOverlay" class="overlay">
     <div class="card rank-card">
       <h2>🏆 ランキング <small>TOP 10</small></h2>
@@ -95,10 +171,11 @@
     </div>
   </div>
 
+  <!-- ギブアップ確認 -->
   <div id="giveupOverlay" class="overlay">
     <div class="card confirm-card">
       <h2>🏳️ ギブアップ確認</h2>
-      <p>ゲームを終了（ギブアップ）しますか？<br><small class="confirm-note">現在のスコアはランキングに記録されます</small></p>
+      <p id="giveupText">ゲームを終了（ギブアップ）しますか？<br><small class="confirm-note">現在のスコアはランキングに記録されます</small></p>
       <div class="confirm-actions">
         <button id="btnGiveupCancel" class="subbtn" type="button">続ける</button>
         <button id="btnGiveupOk" class="bigbtn dangerbtn" type="button">終了する</button>
@@ -107,6 +184,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="game.js?v=10"></script>
+<script src="multi.js?v=11"></script>
+<script src="game.js?v=11"></script>
 </body>
 </html>
