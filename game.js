@@ -29,6 +29,7 @@ const BOX_TOP = 130, DEAD_Y = 150, FLOOR = 660, VIEW_H = 672;
 const CLOUD_Y = 26;
 const COOLDOWN = 450, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
 const RANK_KEY = 'suika_ranking_v1';
+const MATCH_KEY = 'suika_matches_v1';
 const NICK_KEY = 'suika_nickname';
 const STEP = 1000 / 60;
 
@@ -368,6 +369,12 @@ function formatDate(d = new Date()) {
   return `${y}/${m}/${day}`;
 }
 
+function formatDateTime(d = new Date()) {
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${formatDate(d)} ${hh}:${mm}`;
+}
+
 function normalizeRankingList(arr) {
   if (!Array.isArray(arr)) return [];
   return arr
@@ -493,6 +500,130 @@ async function submitScoreToRanking(sc) {
     updateRankBadge();
     return { rank: localRank, online: false };
   }
+}
+
+// ===== 対戦戦歴（オンライン共有 & ローカル併用・直近30戦） =====
+let remoteMatches = null;
+let matchMode = 'local'; // 'online' | 'loading' | 'local'
+let activeModalTab = 'score'; // 'score' | 'match'
+
+function normalizeMatchRecord(r) {
+  if (!r || typeof r !== 'object') return null;
+  const members = Array.isArray(r.members) ? r.members
+    .filter(m => m && typeof m === 'object')
+    .map((m, idx) => ({
+      rank: Math.max(1, Math.floor(Number(m.rank) || (idx + 1))),
+      name: sanitizeNickname(m.name) || 'ゲスト',
+      score: Math.max(0, Math.floor(Number(m.score) || 0)),
+      alive: !!m.alive,
+    }))
+    .sort((a, b) => a.rank - b.rank) : [];
+  if (members.length === 0) return null;
+  const winner = sanitizeNickname(r.winner) || (members[0] ? members[0].name : 'ゲスト');
+  return {
+    matchId: String(r.matchId || ('m_' + Date.now().toString(36))),
+    date: typeof r.date === 'string' && r.date ? r.date : formatDateTime(),
+    rule: typeof r.rule === 'string' && r.rule ? r.rule : 'オリジナル',
+    ruleKey: typeof r.ruleKey === 'string' ? r.ruleKey : '',
+    winner,
+    members,
+    summary: typeof r.summary === 'string' && r.summary
+      ? r.summary
+      : members.map(m => `${m.rank}位 ${m.name}(${m.score})`).join(' / '),
+  };
+}
+
+function mergeMatchLists(primary, secondary) {
+  const map = new Map();
+  const add = list => {
+    (list || []).forEach(raw => {
+      const rec = normalizeMatchRecord(raw);
+      if (rec && !map.has(rec.matchId)) map.set(rec.matchId, rec);
+    });
+  };
+  add(primary);
+  add(secondary);
+  return Array.from(map.values())
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+    .slice(0, 30);
+}
+
+function loadLocalMatches() {
+  try {
+    const raw = localStorage.getItem(MATCH_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return mergeMatchLists(parsed, []);
+  } catch (_) {
+    return [];
+  }
+}
+
+function loadMatches() {
+  return remoteMatches !== null ? mergeMatchLists(remoteMatches, loadLocalMatches()) : loadLocalMatches();
+}
+
+function saveLocalMatch(rec) {
+  const norm = normalizeMatchRecord(rec);
+  if (!norm) return null;
+  const merged = mergeMatchLists([norm], loadLocalMatches());
+  try { localStorage.setItem(MATCH_KEY, JSON.stringify(merged)); } catch (_) {}
+  return norm;
+}
+
+async function fetchSharedMatches() {
+  if (!hasRemoteApi()) {
+    matchMode = 'local';
+    updateMatchBadge();
+    return loadLocalMatches();
+  }
+  matchMode = 'loading';
+  updateMatchBadge();
+  try {
+    const base = RANKING_API_URL.trim();
+    const sep = base.includes('?') ? '&' : '?';
+    const res = await fetchWithTimeout(`${base}${sep}type=matches&t=${Date.now()}`, {
+      method: 'GET',
+      mode: 'cors',
+      redirect: 'follow',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (!data || !Array.isArray(data.matches)) throw new Error('No matches field');
+    remoteMatches = mergeMatchLists(data.matches, []);
+    matchMode = 'online';
+    updateMatchBadge();
+    return loadMatches();
+  } catch (_) {
+    remoteMatches = null;
+    matchMode = 'local';
+    updateMatchBadge();
+    return loadLocalMatches();
+  }
+}
+
+async function postMatchHistory(rec) {
+  const norm = saveLocalMatch(rec);
+  if (!norm || !hasRemoteApi()) return;
+  try {
+    const res = await fetchWithTimeout(RANKING_API_URL.trim(), {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ type: 'match' }, norm)),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.ok && Array.isArray(data.matches)) {
+      remoteMatches = mergeMatchLists(data.matches, []);
+      matchMode = 'online';
+      updateMatchBadge();
+      if (rankOpen && activeModalTab === 'match') renderMatchHistory();
+    }
+  } catch (_) {}
 }
 
 // ===== DOM / キャンバス =====
@@ -943,7 +1074,7 @@ function drop() {
 // iOSのズーム・スクロール抑止（ランキング一覧内の縦スクロールと入力欄操作は許可）
 ['gesturestart', 'gesturechange', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
 document.addEventListener('touchmove', e => {
-  if (e.target && e.target.closest && (e.target.closest('.rank-list') || e.target.closest('input'))) return;
+  if (e.target && e.target.closest && (e.target.closest('.rank-list') || e.target.closest('.match-list') || e.target.closest('.match-summary') || e.target.closest('input'))) return;
   e.preventDefault();
 }, { passive: false });
 let lastTouch = 0;
@@ -1031,15 +1162,123 @@ function renderRanking() {
   }
 }
 
-function openRanking() {
+function updateMatchBadge() {
+  const b = $('matchModeBadge');
+  if (!b) return;
+  if (matchMode === 'online') {
+    b.textContent = '🌐 共有戦歴';
+    b.classList.add('online');
+  } else if (matchMode === 'loading') {
+    b.textContent = '更新中...';
+    b.classList.remove('online');
+  } else {
+    b.textContent = '📱 端末内';
+    b.classList.remove('online');
+  }
+}
+
+function renderMatchHistory() {
+  const sumEl = $('matchSummary');
+  const ul = $('matchList');
+  if (!ul || !sumEl) return;
+  updateMatchBadge();
+  const list = loadMatches();
+
+  // ニックネーム別の通算勝利数・勝敗サマリーを集計
+  const stats = new Map();
+  list.forEach(m => {
+    (m.members || []).forEach(mem => {
+      const name = mem.name || 'ゲスト';
+      const cur = stats.get(name) || { name, wins: 0, losses: 0 };
+      if (mem.rank === 1) cur.wins++;
+      else cur.losses++;
+      stats.set(name, cur);
+    });
+  });
+
+  sumEl.innerHTML = '';
+  const sortedStats = Array.from(stats.values()).sort((a, b) => (b.wins !== a.wins ? b.wins - a.wins : a.losses - b.losses));
+  sortedStats.forEach(st => {
+    const chip = document.createElement('span');
+    chip.className = 'win-chip';
+    chip.textContent = `${st.wins > 0 ? '👑 ' : ''}${st.name}`;
+    const b = document.createElement('b');
+    b.textContent = `${st.wins}勝${st.losses}敗`;
+    chip.appendChild(b);
+    sumEl.appendChild(chip);
+  });
+
+  ul.innerHTML = '';
+  if (list.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'match-empty';
+    empty.textContent = 'まだ対戦戦歴がありません。みんなで対戦して記録を残そう！';
+    ul.appendChild(empty);
+    return;
+  }
+
+  list.forEach(m => {
+    const li = document.createElement('li');
+    li.className = 'match-card';
+
+    const head = document.createElement('div');
+    head.className = 'mc-head';
+    const dt = document.createElement('span');
+    dt.className = 'mc-date';
+    dt.textContent = m.date;
+    const rl = document.createElement('span');
+    rl.className = 'mc-rule';
+    rl.textContent = m.rule;
+    const win = document.createElement('span');
+    win.className = 'mc-winner';
+    win.textContent = `👑 ${m.winner}`;
+    head.appendChild(dt); head.appendChild(rl); head.appendChild(win);
+
+    const memWrap = document.createElement('div');
+    memWrap.className = 'mc-members';
+    (m.members || []).forEach(mem => {
+      const isWin = mem.rank === 1;
+      const chip = document.createElement('span');
+      chip.className = 'mc-member' + (isWin ? ' win' : '');
+      chip.textContent = `${mem.rank}位 ${mem.name} `;
+      const sc = document.createElement('b');
+      sc.textContent = (mem.score || 0).toLocaleString('ja-JP');
+      const res = document.createElement('span');
+      res.className = 'mc-res';
+      res.textContent = isWin ? '勝' : '敗';
+      chip.appendChild(sc);
+      chip.appendChild(res);
+      memWrap.appendChild(chip);
+    });
+
+    li.appendChild(head);
+    li.appendChild(memWrap);
+    ul.appendChild(li);
+  });
+}
+
+function setModalTab(tab) {
+  activeModalTab = tab === 'match' ? 'match' : 'score';
+  const isScore = activeModalTab === 'score';
+  if ($('tabScore')) { $('tabScore').classList.toggle('active', isScore); $('tabScore').setAttribute('aria-selected', String(isScore)); }
+  if ($('tabMatch')) { $('tabMatch').classList.toggle('active', !isScore); $('tabMatch').setAttribute('aria-selected', String(!isScore)); }
+  if ($('panelScore')) $('panelScore').classList.toggle('active', isScore);
+  if ($('panelMatch')) $('panelMatch').classList.toggle('active', !isScore);
+  if (isScore) {
+    renderRanking();
+    if (hasRemoteApi()) fetchSharedRanking().then(() => { if (rankOpen && activeModalTab === 'score') renderRanking(); });
+  } else {
+    renderMatchHistory();
+    if (hasRemoteApi()) fetchSharedMatches().then(() => { if (rankOpen && activeModalTab === 'match') renderMatchHistory(); });
+  }
+}
+
+function openRanking(defaultTab = 'score') {
   Audio.unlock();
   aiming = false;
-  renderRanking();
   rankOpen = true;
   $('rankOverlay').classList.add('show');
-  if (hasRemoteApi()) {
-    fetchSharedRanking().then(() => { if (rankOpen) renderRanking(); });
-  }
+  setModalTab(defaultTab);
 }
 function closeRanking() {
   if ($('nickRank')) $('nickRank').blur();
@@ -1200,9 +1439,46 @@ function runCountdown(onGo) {
   });
 }
 
-function showBattleResult({ rule, ruleInfo, standings, myId }) {
+function renderWaitingOverlay(playersList) {
+  const ov = $('waitOverlay');
+  if (!ov || !ov.classList.contains('show')) return;
+  if ($('waitMyScore')) $('waitMyScore').textContent = score.toLocaleString('ja-JP');
+  const ul = $('waitList');
+  if (!ul) return;
+  ul.innerHTML = '';
+  const opps = (playersList || []).filter(p => !p.isMe);
+  opps.forEach(p => {
+    const li = document.createElement('li');
+    li.className = 'wait-row' + (p.finished ? ' done' : '');
+    const nm = document.createElement('span');
+    nm.className = 'wait-name';
+    nm.textContent = p.name || 'ゲスト';
+    const sc = document.createElement('span');
+    sc.className = 'wait-score';
+    sc.textContent = (p.score || 0).toLocaleString('ja-JP');
+    const bg = document.createElement('span');
+    bg.className = 'wait-badge ' + (p.finished ? 'done' : 'playing');
+    bg.textContent = p.finished ? '終了済' : 'プレイ中';
+    li.appendChild(nm); li.appendChild(sc); li.appendChild(bg);
+    ul.appendChild(li);
+  });
+}
+
+function showWaitingOverlay() {
+  const ov = $('waitOverlay');
+  if (!ov) return;
+  ov.classList.add('show');
+  if (window.SuikaMulti) renderWaitingOverlay(SuikaMulti.getWaitingSnapshot());
+}
+
+function hideWaitingOverlay() {
+  if ($('waitOverlay')) $('waitOverlay').classList.remove('show');
+}
+
+function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, finishedAt }) {
   clearCountdownTimers();
   closeGiveup();
+  hideWaitingOverlay();
   running = false;
   over = true;
   aiming = false;
@@ -1239,12 +1515,49 @@ function showBattleResult({ rule, ruleInfo, standings, myId }) {
   const title = $('resultTitle');
   if (title) title.textContent = myRank === 1 ? '🎉 優勝！1位おめでとう！' : `🏆 対戦リザルト（${myRank || '-'}位）`;
   $('resultOverlay').classList.add('show');
+
+  // 対戦終了時：各自の確定最終スコアをTOP 10ランキングへ反映（先にギブアップした人もここで反映）
+  const myEntry = (standings || []).find(s => s.id === myId);
+  if (myEntry && myEntry.score > 0) {
+    if (myEntry.score > best) {
+      best = myEntry.score;
+      try { localStorage.setItem('suika_best', best); } catch (_) {}
+      $('best').textContent = best;
+    }
+    submitScoreToRanking(myEntry.score);
+  }
+
+  // 対戦戦歴を保存（各端末のlocalStorageへ保存＋ホスト端末から1回だけ共有スプレッドシートへPOST）
+  if (standings && standings.length > 0) {
+    const members = standings.map((s, idx) => ({
+      rank: idx + 1,
+      name: s.name || 'ゲスト',
+      score: Math.max(0, Math.floor(s.score || 0)),
+      alive: !!s.alive,
+    }));
+    const ruleLabel = (ruleInfo && ruleInfo.short) || rule || 'オリジナル';
+    const record = {
+      matchId: matchId || ('m_' + Date.now().toString(36)),
+      date: formatDateTime(new Date(finishedAt || Date.now())),
+      rule: ruleLabel,
+      ruleKey: rule || 'original',
+      winner: members[0] ? members[0].name : 'ゲスト',
+      members,
+      summary: members.map(m => `${m.rank}位 ${m.name}(${m.score})`).join(' / '),
+    };
+    if (isHost) {
+      postMatchHistory(record);
+    } else {
+      saveLocalMatch(record);
+    }
+  }
 }
 
 function returnToTitle() {
   clearCountdownTimers();
   closeRanking();
   closeGiveup();
+  hideWaitingOverlay();
   if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
   gameMode = 'solo';
   running = false;
@@ -1281,6 +1594,7 @@ if (window.SuikaMulti) {
     onMatchStart: info => {
       gameMode = 'multi';
       multiRule = info.rule;
+      hideWaitingOverlay();
       $('lobbyOverlay').classList.remove('show');
       $('resultOverlay').classList.remove('show');
       $('overOverlay').classList.remove('show');
@@ -1291,6 +1605,16 @@ if (window.SuikaMulti) {
       runCountdown(() => {});
     },
     onOpponentsUpdate: opps => renderOpponentsBar(opps),
+    onWaitingUpdate: list => renderWaitingOverlay(list),
+    onForceFinish: reason => {
+      // アタックモードの最終生存者：即座に盤面を止めて正確な最終スコアをPLAYER_FINISH送信
+      if (gameMode !== 'multi' || over) return;
+      over = true;
+      aiming = false;
+      syncGiveupBtn();
+      renderAttackBar();
+      if (window.SuikaMulti) SuikaMulti.reportMyFinish(score, reason || 'win');
+    },
     onIncomingAttack: data => handleIncomingAttack(data),
     onMatchFinish: res => showBattleResult(res),
   });
@@ -1303,14 +1627,16 @@ btnBgm.onclick = () => { Audio.unlock(); Audio.setBgm(!Audio.bgmOn); syncBtns();
 syncBtns();
 initNicknameInputs();
 
-$('btnRank').onclick = openRanking;
-$('btnOverRank').onclick = openRanking;
+$('btnRank').onclick = () => openRanking('score');
+$('btnOverRank').onclick = () => openRanking('score');
+$('tabScore').onclick = () => setModalTab('score');
+$('tabMatch').onclick = () => setModalTab('match');
 $('btnRankClose').onclick = closeRanking;
 $('rankOverlay').addEventListener('click', e => { if (e.target === $('rankOverlay')) closeRanking(); });
 
 $('btnGiveup').onclick = openGiveup;
 $('btnGiveupCancel').onclick = closeGiveup;
-$('btnGiveupOk').onclick = () => { closeGiveup(); gameOver(true); };
+$('btnGiveupOk').onclick = () => { closeGiveup(); gameOver(true, 'giveup'); };
 $('giveupOverlay').addEventListener('click', e => { if (e.target === $('giveupOverlay')) closeGiveup(); });
 
 $('btnAttack').onclick = () => { Audio.unlock(); fireAttack(false); };
@@ -1367,7 +1693,7 @@ function updateRankInBanner(rank) {
   }
 }
 
-function gameOver(immediate = false) {
+function gameOver(immediate = false, reason = 'gameover') {
   if (over) return;
   over = true;
   aiming = false;
@@ -1376,10 +1702,10 @@ function gameOver(immediate = false) {
   Audio.over();
 
   if (gameMode === 'multi') {
-    // 対戦モード：終了を他プレイヤーへ通知し、決着まで観戦待機
-    if (window.SuikaMulti) SuikaMulti.reportMyOver(score);
-    if (window.SuikaMulti && SuikaMulti.phase === 'playing' && $('spectateBanner')) {
-      $('spectateBanner').classList.add('show');
+    // 対戦モード：正確な最終スコアをPLAYER_FINISHで送信し、全員揃うまで待機画面を表示
+    if (window.SuikaMulti) SuikaMulti.reportMyFinish(score, reason);
+    if (window.SuikaMulti && SuikaMulti.phase === 'playing') {
+      showWaitingOverlay();
     }
     return;
   }
@@ -1613,8 +1939,12 @@ function loop(now) {
         over = true;
         aiming = false;
         syncGiveupBtn();
+        renderAttackBar();
         Audio.over();
-        if (window.SuikaMulti) SuikaMulti.reportTimeUp(score);
+        if (window.SuikaMulti) {
+          SuikaMulti.reportMyFinish(score, 'timeup');
+          if (SuikaMulti.phase === 'playing') showWaitingOverlay();
+        }
       } else if (curLvl != null && now >= cooldownUntil) {
         autoDropLeft -= dt;
         if (autoDropLeft <= 0) drop();

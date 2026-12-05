@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=12">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 <div id="app">
@@ -129,6 +129,16 @@
     <div id="countdownText" class="countdown-num">3</div>
   </div>
 
+  <!-- 先に終了したときの相手待機画面 -->
+  <div id="waitOverlay" class="overlay">
+    <div class="card wait-card">
+      <h2>⏳ 相手の終了を待っています…</h2>
+      <div class="wait-myscore">あなたの最終スコア <b id="waitMyScore">0</b></div>
+      <ul id="waitList" class="wait-list"></ul>
+      <p class="wait-hint">全員のスコアが確定すると自動でリザルトへ進みます</p>
+    </div>
+  </div>
+
   <!-- 対戦リザルト -->
   <div id="resultOverlay" class="overlay">
     <div class="card result-card">
@@ -158,18 +168,34 @@
     </div>
   </div>
 
-  <!-- 1人用TOP 10ランキング -->
+  <!-- ランキング & 対戦戦歴モーダル（2タブ切り替え） -->
   <div id="rankOverlay" class="overlay">
     <div class="card rank-card">
-      <h2>🏆 ランキング <small>TOP 10</small></h2>
-      <div class="rank-subbar">
-        <label class="nick-inline" for="nickRank">
-          <span>なまえ</span>
-          <input id="nickRank" class="nick-input compact" type="text" maxlength="10" placeholder="ゲスト" autocomplete="nickname">
-        </label>
-        <span id="rankModeBadge" class="rank-mode">ローカル</span>
+      <div class="modal-tabs" role="tablist">
+        <button id="tabScore" class="modal-tab active" type="button" role="tab" aria-selected="true">🏆 スコアTOP 10</button>
+        <button id="tabMatch" class="modal-tab" type="button" role="tab" aria-selected="false">⚔️ 対戦戦歴</button>
       </div>
-      <ol id="rankList" class="rank-list"></ol>
+
+      <div id="panelScore" class="tab-panel active">
+        <div class="rank-subbar">
+          <label class="nick-inline" for="nickRank">
+            <span>なまえ</span>
+            <input id="nickRank" class="nick-input compact" type="text" maxlength="10" placeholder="ゲスト" autocomplete="nickname">
+          </label>
+          <span id="rankModeBadge" class="rank-mode">ローカル</span>
+        </div>
+        <ol id="rankList" class="rank-list"></ol>
+      </div>
+
+      <div id="panelMatch" class="tab-panel">
+        <div class="match-toprow">
+          <span class="match-caption">直近30戦の記録</span>
+          <span id="matchModeBadge" class="rank-mode">📱 端末内</span>
+        </div>
+        <div id="matchSummary" class="match-summary"></div>
+        <ul id="matchList" class="match-list"></ul>
+      </div>
+
       <button id="btnRankClose" class="bigbtn compact" type="button">とじる</button>
     </div>
   </div>
@@ -187,7 +213,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=12"></script>
-<script src="game.js?v=12"></script>
+<script src="multi.js?v=13"></script>
+<script src="game.js?v=13"></script>
 </body>
 </html>
