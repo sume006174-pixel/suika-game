@@ -14,9 +14,9 @@ const POST_TIMEOUT_MS = 8000;    // 1回のAPIリクエストのタイムアウ�
 
 const RULES = {
   mirror50: {
-    name: '🎯 ミラー50球',
-    short: 'ミラー50球',
-    desc: '全員同じツモ順で50球勝負！先に🍈メロンを作れば即勝利、達成者なしは50球後のスコア勝負！',
+    name: '🎯 ミラー100球',
+    short: 'ミラー100球',
+    desc: '全員同じツモ順で100球勝負！先に🍈メロンを作れば即勝利、達成者なしは100球後のスコア勝負！',
   },
   timelimit: {
     name: '⏱ タイムリミット',
@@ -627,7 +627,7 @@ window.SuikaMulti = {
     }
   },
 
-  // ミラー50球でメロン(10段階目)を最速作成：サーバーへ即座にtargetCleared=trueを送信して勝利確定
+  // ミラー100球でメロン(10段階目)を最速作成：サーバーへ即座にtargetCleared=trueを送信して勝利確定
   reportTargetCleared(finalScore) {
     if (phase !== 'playing') return;
     const sc = Math.max(0, Math.floor(finalScore));

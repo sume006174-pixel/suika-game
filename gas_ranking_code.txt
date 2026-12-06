@@ -635,7 +635,7 @@ function handleVsSync_(body) {
           const finalSc = isFinite(rawFinal) ? Math.max(0, Math.floor(rawFinal)) : me.score;
           me.finished = true;
           me.reason = reason;
-          me.alive = (reason === 'win' || reason === 'balls50' || reason === 'melon');
+          me.alive = (reason === 'win' || reason === 'balls100' || reason === 'balls50' || reason === 'melon');
           me.finalScore = finalSc;
           me.score = finalSc;
           me.finishedAt = now;

@@ -115,7 +115,7 @@ body.multi-active .tgl { width: 32px; height: 24px; border-radius: 8px; }
 .tgl.off { opacity: .4; filter: grayscale(1); }
 .tgl.off svg { color: #999; }
 
-/* ===== ミラー50球ステータスバー ===== */
+/* ===== ミラー100球ステータスバー ===== */
 #mirrorBar {
   display: none; flex: none; height: 34px; margin-top: 4px;
   background: rgba(255, 250, 236, .92); border: 2.5px solid #59a85c; border-radius: 12px;

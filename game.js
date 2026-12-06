@@ -28,7 +28,7 @@ const WALL = 12, IN_L = 12, IN_R = 412, VIEW_W = 424;
 const BOX_TOP = 130, DEAD_Y = 150, FLOOR = 660, VIEW_H = 672;
 const CLOUD_Y = 26;
 const COOLDOWN = 450, MULTI_COOLDOWN = 600, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
-const MIRROR_BALLS = 50, MELON_LEVEL = 9; // メロン = 10段階目（0始まりで9）
+const MIRROR_BALLS = 100, MELON_LEVEL = 9; // メロン = 10段階目（0始まりで9）
 const RANK_KEY = 'suika_ranking_v1';
 const MATCH_KEY = 'suika_matches_v1';
 const NICK_KEY = 'suika_nickname';
@@ -792,7 +792,7 @@ let battleAlertTimer = null;
 
 const randLvl = () => Math.floor(Math.random() * 5);
 
-// シード付き決定的擬似乱数（Mulberry32）：全端末で1球目〜50球目まで完全に同一のツモ順を生成
+// シード付き決定的擬似乱数（Mulberry32）：全端末で1球目〜100球目まで完全に同一のツモ順を生成
 function createSeededRng(seed) {
   let a = (Math.floor(Number(seed)) || 1) >>> 0;
   return function () {
@@ -1200,7 +1200,7 @@ function drop() {
       mirrorSettling = true;
       mirrorSettleIdle = 0;
       mirrorSettleTotal = 0;
-      showBattleAlert('🎯 50球目落下！連鎖が落ち着くと確定…');
+      showBattleAlert('🎯 100球目落下！連鎖が落ち着くと確定…');
     }
   }
   resetAutoDropGauge();
@@ -1731,7 +1731,7 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
       if (isMelonWin) {
         tag.textContent = '🍈 達成';
       } else if (rule === 'mirror50') {
-        tag.textContent = st.reason === 'balls50' ? '50球完了' : '終了';
+        tag.textContent = (st.reason === 'balls100' || st.reason === 'balls50') ? '100球完了' : '終了';
       } else if (rule === 'attack') {
         tag.textContent = st.alive ? '生存' : '脱落';
       } else {
@@ -1775,7 +1775,7 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
       score: Math.max(0, Math.floor(s.score || 0)),
       alive: !!s.alive,
     }));
-    const ruleLabel = (ruleInfo && ruleInfo.short) || rule || 'ミラー50球';
+    const ruleLabel = (ruleInfo && ruleInfo.short) || rule || 'ミラー100球';
     const record = {
       matchId: safeMatchId,
       date: formatDateTime(new Date(finishedAt || Date.now())),
@@ -2243,7 +2243,7 @@ function loop(now) {
       }
     }
 
-    // ミラー50球：50球目を落としたあと、進化連鎖が落ち着いたら50球完了として確定送信
+    // ミラー100球：100球目を落としたあと、進化連鎖が落ち着いたら100球完了として確定送信
     if (gameMode === 'multi' && multiRule === 'mirror50' && mirrorSettling && !over) {
       mirrorSettleIdle += dt;
       mirrorSettleTotal += dt;
