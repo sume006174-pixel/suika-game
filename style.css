@@ -231,9 +231,16 @@ body.multi-active #ringbox { height: 44px; }
 .bigbtn.dangerbtn:active { transform: translateY(2px); box-shadow: 0 2px 0 #9e2916; }
 
 .card {
+  position: relative;
   background: #fff8ea; border: 4px solid #c8925a; border-radius: 24px; padding: 22px 22px; text-align: center;
   box-shadow: 0 6px 0 #a8743f, 0 12px 30px rgba(0,0,0,.25); min-width: 268px; max-width: 360px; width: 100%;
   transform: scale(.92); transition: transform .25s cubic-bezier(.3,1.6,.5,1);
+}
+.app-ver {
+  position: absolute; top: 10px; right: 14px;
+  font-size: 10.5px; font-weight: 900; color: #a97a4f;
+  background: rgba(243, 223, 184, .7); border: 1px solid #d5ab78;
+  padding: 1px 7px; border-radius: 999px; letter-spacing: .03em;
 }
 .overlay.show .card { transform: scale(1); }
 h1 { font-size: 38px; font-weight: 900; color: #e2682a; margin-bottom: 8px; text-shadow: 0 3px 0 #ffd9a0; }

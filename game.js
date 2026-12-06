@@ -1546,7 +1546,7 @@ function showWaitingOverlay() {
   const ov = $('waitOverlay');
   if (!ov) return;
   ov.classList.add('show');
-  updateWaitSyncStatus('🟢 通信中・3秒ごとに結果を自動確認中', false);
+  updateWaitSyncStatus('🟢 通信中・結果を自動確認中', false);
   if (window.SuikaMulti) renderWaitingOverlay(SuikaMulti.getWaitingSnapshot());
 }
 
@@ -1651,8 +1651,7 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
     submitScoreToRanking(myEntry.score);
   }
 
-  // 対戦戦歴を保存（matchId重複チェック付き：localStorageへ即時保存＋GASへも確実に保存）
-  // ※ホストは即時POST、ゲストもホスト送信失敗時の保険として1.4秒後にPOST（GAS側がLock+matchIdで重複防止）
+  // 対戦戦歴を保存（matchId重複チェック付き：全端末localStorage保存＋ホストから1回だけGASへPOST）
   if (standings && standings.length > 0 && !savedMatchIds.has(safeMatchId)) {
     savedMatchIds.add(safeMatchId);
     const members = standings.map((s, idx) => ({
@@ -1674,8 +1673,6 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
     saveLocalMatch(record);
     if (isHost) {
       postMatchHistory(record, 1);
-    } else {
-      setTimeout(() => { postMatchHistory(record, 1); }, 1400);
     }
   }
 }
@@ -1706,6 +1703,7 @@ function returnToTitle() {
 
 if (window.SuikaMulti) {
   SuikaMulti.init({
+    apiUrl: RANKING_API_URL,
     onLobbyChange: snap => renderLobby(snap),
     onConnChange: (st, msg) => {
       const el = $('lobbyStatus');
@@ -1719,14 +1717,14 @@ if (window.SuikaMulti) {
         } else if (st === 'resetting') {
           el.textContent = '🔄 通信をリセットして再接続中...';
         } else if (st === 'reconnecting') {
-          el.textContent = '🟡 再接続中...';
+          el.textContent = '🟡 通信を再試行中...';
         } else {
           el.textContent = '🟡 接続中...';
         }
       }
       if ($('waitOverlay') && $('waitOverlay').classList.contains('show')) {
-        if (st === 'ok') updateWaitSyncStatus('🟢 通信中・3秒ごとに結果を自動確認中', false);
-        else updateWaitSyncStatus(msg || '🟡 通信を再接続中...', true);
+        if (st === 'ok') updateWaitSyncStatus('🟢 通信中・結果を自動確認中', false);
+        else updateWaitSyncStatus(msg || '🟡 通信を再試行中...', true);
       }
     },
     onMatchStart: info => {
@@ -1852,7 +1850,7 @@ $('btnWaitResync').onclick = () => {
   if (window.SuikaMulti) SuikaMulti.resyncFinish();
   setTimeout(() => {
     if ($('waitOverlay') && $('waitOverlay').classList.contains('show')) {
-      updateWaitSyncStatus('🟢 通信中・3秒ごとに結果を自動確認中', false);
+      updateWaitSyncStatus('🟢 通信中・結果を自動確認中', false);
     }
   }, 1500);
 };

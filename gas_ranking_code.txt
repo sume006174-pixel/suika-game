@@ -1,6 +1,6 @@
 /**
  * ============================================================
- * スイカゲーム オンライン共有ランキング ＆ 対戦戦歴用 Google Apps Script
+ * スイカゲーム オンライン共有ランキング・対戦戦歴・高速マルチ対戦 API (GAS)
  * ============================================================
  * 【セットアップ・更新手順（無料・約2分）】
  * 1. Google スプレッドシートのメニュー「拡張機能」＞「Apps Script」を開きます。
@@ -9,14 +9,24 @@
  *    - 更新時：右上の鉛筆アイコン（編集）＞バージョンを「新バージョン」に変更して「デプロイ」を押すと、URLを変えずに反映できます！
  *    - 初回時：種類「ウェブアプリ」、実行ユーザー「自分」、アクセスできるユーザー「全員」でデプロイし、URLを game.js の RANKING_API_URL に貼ります。
  *
- * 【シート構成（自動作成）】
+ * 【構成】
  * - 1シート目：個人スコアTOP 100（従来のフォーマットと100%互換）
  * - 「対戦履歴」シート：マルチ対戦の戦歴を自動保存（シートが無ければ自動作成）
+ * - CacheService.getScriptCache()（キー：suika_vs_room / 30分保持）：
+ *   マルチ対戦のリアルタイム同期専用メモリ（スプレッドシートへ書かないため超高速）
  */
 
 const MAX_TOP = 100;
 const MAX_MATCHES = 100;
 const MATCH_SHEET_NAME = '対戦履歴';
+
+// マルチ対戦（CacheService）設定
+const VS_CACHE_KEY = 'suika_vs_room';
+const VS_CACHE_TTL_SEC = 1800;     // 30分
+const VS_LOBBY_HOST_TTL_MS = 90000;// ホストの最終更新から90秒以内のロビーのみ参加受付
+const VS_MEMBER_TTL_MS = 90000;    // 90秒応答がないロビー参加者を自動整理
+const VS_MAX_PLAYERS = 4;
+const VS_VALID_RULES = { original: true, timelimit: true, attack: true };
 
 /**
  * GETリクエスト
@@ -43,8 +53,9 @@ function doGet(e) {
 
 /**
  * POSTリクエスト
- * - body.type === "match"：「対戦履歴」シートへ対戦戦歴を保存（matchId重複防止）し、最新100件を返す
- * - その他（従来どおり）：1シート目へ個人スコアを登録し、上位100件と順位を返す
+ * - body.type === "vs_*"  ：CacheServiceを使った高速マルチ対戦API（スプレッドシート書き込みなし）
+ * - body.type === "match" ：「対戦履歴」シートへ対戦戦歴を保存（matchId重複防止）し、最新100件を返す
+ * - その他（従来どおり）  ：1シート目へ個人スコアを登録し、上位100件と順位を返す
  * ※フロント側からは CORS 回避のため Content-Type: text/plain で JSON 文字列が送られます
  */
 function doPost(e) {
@@ -53,8 +64,17 @@ function doPost(e) {
   try {
     const raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const body = JSON.parse(raw);
+    const type = body && body.type ? String(body.type) : '';
 
-    if (body && body.type === 'match') {
+    if (type === 'vs_create') return handleVsCreate_(body);
+    if (type === 'vs_join') return handleVsJoin_(body);
+    if (type === 'vs_rule') return handleVsRule_(body);
+    if (type === 'vs_start') return handleVsStart_(body);
+    if (type === 'vs_sync') return handleVsSync_(body);
+    if (type === 'vs_leave') return handleVsLeave_(body);
+    if (type === 'vs_reset') return handleVsReset_(body);
+
+    if (type === 'match') {
       return handleMatchPost_(body);
     }
     return handleScorePost_(body);
@@ -284,6 +304,442 @@ function getRecentMatches_(sheet, limit) {
     });
   }
   return list;
+}
+
+// ============================================================
+// 高速メモリ マルチ対戦API（CacheService.getScriptCache）
+// ============================================================
+
+function loadVsRoom_() {
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get(VS_CACHE_KEY);
+  if (!raw) return null;
+  try {
+    const room = JSON.parse(raw);
+    return room && typeof room === 'object' ? room : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveVsRoom_(room) {
+  const cache = CacheService.getScriptCache();
+  if (!room) {
+    cache.remove(VS_CACHE_KEY);
+    return;
+  }
+  cache.put(VS_CACHE_KEY, JSON.stringify(room), VS_CACHE_TTL_SEC);
+}
+
+function makeVsMember_(id, name, isHost, now) {
+  return {
+    id: id,
+    name: sanitizeName_(name),
+    isHost: !!isHost,
+    lastSeen: now,
+    score: 0,
+    fill: 0,
+    alive: true,
+    finished: false,
+    finalScore: 0,
+    finishedAt: 0,
+    outOrder: 0,
+    reason: '',
+  };
+}
+
+function sanitizeRule_(rule) {
+  const r = sanitizeText_(rule, 20);
+  return VS_VALID_RULES[r] ? r : 'original';
+}
+
+function computeVsStandings_(room) {
+  const list = (room.members || []).slice();
+  if (room.rule === 'attack') {
+    list.sort(function (a, b) {
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+      if ((b.outOrder || 0) !== (a.outOrder || 0)) return (b.outOrder || 0) - (a.outOrder || 0);
+      return (b.finalScore || b.score || 0) - (a.finalScore || a.score || 0);
+    });
+  } else {
+    list.sort(function (a, b) {
+      const sa = a.finished ? (a.finalScore || a.score || 0) : (a.score || 0);
+      const sb = b.finished ? (b.finalScore || b.score || 0) : (b.score || 0);
+      if (sb !== sa) return sb - sa;
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+      return 0;
+    });
+  }
+  return list.map(function (m, idx) {
+    const sc = Math.max(0, Math.floor(m.finished ? (m.finalScore || m.score || 0) : (m.score || 0)));
+    return {
+      rank: idx + 1,
+      id: m.id,
+      name: m.name || 'ゲスト',
+      score: sc,
+      alive: !!m.alive,
+      reason: m.reason || '',
+    };
+  });
+}
+
+function tryFinalizeVsRoom_(room, now) {
+  if (!room || room.status !== 'playing') return;
+  const members = room.members || [];
+  if (members.length === 0) return;
+  for (let i = 0; i < members.length; i++) {
+    if (!members[i].finished) return;
+  }
+  room.status = 'finished';
+  room.finishedAt = now;
+  room.standings = computeVsStandings_(room);
+}
+
+function publicVsRoom_(room) {
+  if (!room) return null;
+  return {
+    roomId: room.roomId,
+    matchId: room.matchId || null,
+    hostId: room.hostId,
+    rule: room.rule,
+    status: room.status,
+    updatedAt: room.updatedAt,
+    hostSeenAt: room.hostSeenAt,
+    startAt: room.startAt || 0,
+    finishedAt: room.finishedAt || 0,
+    members: (room.members || []).map(function (m) {
+      return {
+        id: m.id,
+        name: m.name,
+        isHost: m.id === room.hostId,
+        score: m.score || 0,
+        fill: m.fill || 0,
+        alive: !!m.alive,
+        finished: !!m.finished,
+        finalScore: m.finalScore || 0,
+        finishedAt: m.finishedAt || 0,
+        outOrder: m.outOrder || 0,
+        reason: m.reason || '',
+      };
+    }),
+    standings: room.standings || [],
+  };
+}
+
+function handleVsCreate_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64) || ('c_' + Utilities.getUuid().slice(0, 8));
+  const name = sanitizeName_(body.name);
+  const rule = sanitizeRule_(body.rule);
+  const room = {
+    roomId: 'r_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+    matchId: null,
+    hostId: clientId,
+    rule: rule,
+    status: 'lobby',
+    createdAt: now,
+    updatedAt: now,
+    hostSeenAt: now,
+    startAt: 0,
+    finishedAt: 0,
+    outSeq: 0,
+    members: [makeVsMember_(clientId, name, true, now)],
+    attacks: [],
+    standings: [],
+  };
+  saveVsRoom_(room);
+  return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+}
+
+function handleVsJoin_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64);
+  if (!clientId) return jsonResponse_({ ok: false, error: 'Missing clientId' });
+  const name = sanitizeName_(body.name);
+
+  const room = loadVsRoom_();
+  if (!room || room.status !== 'lobby' || (now - (room.hostSeenAt || 0)) > VS_LOBBY_HOST_TTL_MS) {
+    return jsonResponse_({ ok: true, room: null, serverTime: now });
+  }
+
+  // 長時間無応答のロビー参加者を整理（ホストは維持）
+  room.members = (room.members || []).filter(function (m) {
+    return m.id === room.hostId || (now - (m.lastSeen || 0)) <= VS_MEMBER_TTL_MS;
+  });
+
+  let existing = null;
+  for (let i = 0; i < room.members.length; i++) {
+    if (room.members[i].id === clientId) {
+      existing = room.members[i];
+      break;
+    }
+  }
+
+  if (existing) {
+    existing.name = name;
+    existing.lastSeen = now;
+  } else if (room.members.length < VS_MAX_PLAYERS) {
+    room.members.push(makeVsMember_(clientId, name, false, now));
+  } else {
+    return jsonResponse_({ ok: true, room: publicVsRoom_(room), full: true, serverTime: now });
+  }
+
+  room.updatedAt = now;
+  saveVsRoom_(room);
+  return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+}
+
+function handleVsRule_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64);
+  const roomId = sanitizeText_(body.roomId, 64);
+  const room = loadVsRoom_();
+  if (!room || (roomId && room.roomId !== roomId)) {
+    return jsonResponse_({ ok: true, room: null, serverTime: now });
+  }
+  if (room.hostId === clientId && room.status === 'lobby') {
+    room.rule = sanitizeRule_(body.rule);
+    room.hostSeenAt = now;
+    room.updatedAt = now;
+    saveVsRoom_(room);
+  }
+  return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+}
+
+function handleVsStart_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64);
+  const roomId = sanitizeText_(body.roomId, 64);
+  const room = loadVsRoom_();
+  if (!room || (roomId && room.roomId !== roomId)) {
+    return jsonResponse_({ ok: true, room: null, serverTime: now });
+  }
+  if (room.hostId !== clientId || room.status !== 'lobby') {
+    return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+  }
+  if ((room.members || []).length < 2) {
+    return jsonResponse_({ ok: false, error: 'Need at least 2 players', room: publicVsRoom_(room), serverTime: now });
+  }
+
+  if (body.rule) room.rule = sanitizeRule_(body.rule);
+  room.status = 'playing';
+  room.matchId = 'm_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  room.startAt = now + 3000;
+  room.finishedAt = 0;
+  room.outSeq = 0;
+  room.attacks = [];
+  room.standings = [];
+  room.hostSeenAt = now;
+  room.updatedAt = now;
+  for (let i = 0; i < room.members.length; i++) {
+    const m = room.members[i];
+    m.lastSeen = now;
+    m.score = 0;
+    m.fill = 0;
+    m.alive = true;
+    m.finished = false;
+    m.finalScore = 0;
+    m.finishedAt = 0;
+    m.outOrder = 0;
+    m.reason = '';
+  }
+
+  saveVsRoom_(room);
+  return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+}
+
+function handleVsSync_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64);
+  const roomId = sanitizeText_(body.roomId, 64);
+  const room = loadVsRoom_();
+  if (!room || (roomId && room.roomId !== roomId)) {
+    return jsonResponse_({ ok: true, room: null, incomingAttacks: [], serverTime: now });
+  }
+
+  // ホストが90秒以上応答なしのままロビーに残っていたら無効化
+  if (room.status === 'lobby' && clientId !== room.hostId && (now - (room.hostSeenAt || 0)) > VS_LOBBY_HOST_TTL_MS) {
+    return jsonResponse_({ ok: true, room: null, incomingAttacks: [], serverTime: now });
+  }
+
+  let me = null;
+  for (let i = 0; i < (room.members || []).length; i++) {
+    if (room.members[i].id === clientId) {
+      me = room.members[i];
+      break;
+    }
+  }
+
+  if (me) {
+    me.lastSeen = now;
+    if (body.name) me.name = sanitizeName_(body.name);
+    if (me.id === room.hostId) room.hostSeenAt = now;
+
+    if (room.status === 'lobby') {
+      room.members = room.members.filter(function (m) {
+        return m.id === room.hostId || (now - (m.lastSeen || 0)) <= VS_MEMBER_TTL_MS;
+      });
+    } else if (room.status === 'playing') {
+      if (!me.finished) {
+        if (typeof body.score === 'number' && isFinite(body.score)) {
+          me.score = Math.max(0, Math.floor(body.score));
+        }
+        if (typeof body.fill === 'number' && isFinite(body.fill)) {
+          me.fill = Math.max(0, Math.min(100, Math.floor(body.fill)));
+        }
+        if (typeof body.alive === 'boolean') {
+          me.alive = body.alive;
+        }
+        if (body.finished === true) {
+          const reason = sanitizeText_(body.reason, 20) || 'gameover';
+          const rawFinal = body.finalScore != null ? Number(body.finalScore) : Number(body.score);
+          const finalSc = isFinite(rawFinal) ? Math.max(0, Math.floor(rawFinal)) : me.score;
+          me.finished = true;
+          me.reason = reason;
+          me.alive = (reason === 'win');
+          me.finalScore = finalSc;
+          me.score = finalSc;
+          me.finishedAt = now;
+          if (reason !== 'win') {
+            room.outSeq = (room.outSeq || 0) + 1;
+            me.outOrder = room.outSeq;
+          }
+        }
+      }
+
+      // アタック送信（単発 attack または配列 attacks 両対応）
+      const outgoing = [];
+      if (body.attack && typeof body.attack === 'object') outgoing.push(body.attack);
+      if (Array.isArray(body.attacks)) {
+        for (let i = 0; i < body.attacks.length; i++) {
+          if (body.attacks[i] && typeof body.attacks[i] === 'object') outgoing.push(body.attacks[i]);
+        }
+      }
+      if (room.rule === 'attack' && outgoing.length > 0) {
+        if (!Array.isArray(room.attacks)) room.attacks = [];
+        for (let i = 0; i < outgoing.length; i++) {
+          const atk = outgoing[i];
+          const fruitLvl = Math.max(0, Math.min(10, Math.floor(Number(atk.fruitLevel != null ? atk.fruitLevel : atk.fruit) || 0)));
+          let targetId = sanitizeText_(atk.targetId || atk.to, 64);
+          if (!targetId) {
+            const candidates = room.members.filter(function (x) { return x.id !== clientId && !x.finished; });
+            if (candidates.length > 0) {
+              targetId = candidates[Math.floor(Math.random() * candidates.length)].id;
+            }
+          }
+          if (targetId && targetId !== clientId) {
+            room.attacks.push({
+              id: 'a_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+              fromId: me.id,
+              fromName: me.name,
+              targetId: targetId,
+              fruitLevel: fruitLvl,
+              ts: now,
+            });
+          }
+        }
+        if (room.attacks.length > 50) room.attacks = room.attacks.slice(-50);
+      }
+
+      // 全員のfinished===trueが揃ったらサーバー側で即座に決着確定（フリーズ絶対防止）
+      tryFinalizeVsRoom_(room, now);
+    }
+    room.updatedAt = now;
+  }
+
+  // 自分宛ての未受信アタックを取り出してキューから除去（60秒超の古いアタックも清掃）
+  const incomingAttacks = [];
+  const remainingAttacks = [];
+  const allAttacks = Array.isArray(room.attacks) ? room.attacks : [];
+  for (let i = 0; i < allAttacks.length; i++) {
+    const a = allAttacks[i];
+    if (!a || (now - (a.ts || 0)) > 60000) continue;
+    if (a.targetId === clientId) {
+      incomingAttacks.push({
+        id: a.id,
+        fromId: a.fromId,
+        fromName: a.fromName || 'だれか',
+        fruit: a.fruitLevel,
+        fruitLevel: a.fruitLevel,
+      });
+    } else {
+      remainingAttacks.push(a);
+    }
+  }
+  room.attacks = remainingAttacks;
+
+  saveVsRoom_(room);
+  return jsonResponse_({
+    ok: true,
+    room: publicVsRoom_(room),
+    incomingAttacks: incomingAttacks,
+    serverTime: now,
+  });
+}
+
+function handleVsLeave_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64);
+  const roomId = sanitizeText_(body.roomId, 64);
+  const room = loadVsRoom_();
+  if (!room || (roomId && room.roomId !== roomId)) {
+    return jsonResponse_({ ok: true, room: null, serverTime: now });
+  }
+
+  if (room.status === 'lobby') {
+    if (room.hostId === clientId) {
+      saveVsRoom_(null);
+      return jsonResponse_({ ok: true, room: null, serverTime: now });
+    }
+    room.members = (room.members || []).filter(function (m) { return m.id !== clientId; });
+    room.updatedAt = now;
+    saveVsRoom_(room);
+    return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+  }
+
+  if (room.status === 'playing') {
+    for (let i = 0; i < (room.members || []).length; i++) {
+      const m = room.members[i];
+      if (m.id === clientId && !m.finished) {
+        m.finished = true;
+        m.alive = false;
+        m.reason = 'leave';
+        m.finalScore = m.score || 0;
+        m.finishedAt = now;
+        room.outSeq = (room.outSeq || 0) + 1;
+        m.outOrder = room.outSeq;
+        break;
+      }
+    }
+    tryFinalizeVsRoom_(room, now);
+    room.updatedAt = now;
+    saveVsRoom_(room);
+  }
+  return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+}
+
+function handleVsReset_(body) {
+  const now = Date.now();
+  const clientId = sanitizeText_(body.clientId, 64);
+  const roomId = sanitizeText_(body.roomId, 64);
+  const name = sanitizeName_(body.name);
+  const room = loadVsRoom_();
+
+  if (room && (!roomId || room.roomId === roomId) && room.hostId === clientId) {
+    room.status = 'lobby';
+    room.matchId = null;
+    room.startAt = 0;
+    room.finishedAt = 0;
+    room.outSeq = 0;
+    room.attacks = [];
+    room.standings = [];
+    room.hostSeenAt = now;
+    room.updatedAt = now;
+    room.members = [makeVsMember_(clientId, name, true, now)];
+    saveVsRoom_(room);
+    return jsonResponse_({ ok: true, room: publicVsRoom_(room), serverTime: now });
+  }
+  return jsonResponse_({ ok: true, room: room ? publicVsRoom_(room) : null, serverTime: now });
 }
 
 // ============================================================

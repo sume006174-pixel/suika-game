@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 <div id="app">
@@ -85,6 +85,7 @@
   <!-- タイトル（モード選択） -->
   <div id="startOverlay" class="overlay show">
     <div class="card start-card">
+      <div class="app-ver" aria-label="アプリバージョン">v20</div>
       <h1><span>スイカ</span>ゲーム</h1>
       <p>指で左右になぞって位置を決め、<br>離すとフルーツが落ちるよ！</p>
       <label class="nick-box" for="nickStart">
@@ -173,7 +174,7 @@
       <h2>⏳ 相手の終了を待っています…</h2>
       <div class="wait-myscore">あなたの最終スコア <b id="waitMyScore">0</b></div>
       <ul id="waitList" class="wait-list"></ul>
-      <div id="waitSyncStatus" class="wait-sync">🟢 通信中・3秒ごとに結果を自動確認中</div>
+      <div id="waitSyncStatus" class="wait-sync">🟢 通信中・結果を自動確認中</div>
       <p class="wait-hint">全員のスコアが確定すると自動でリザルトへ進みます</p>
       <div class="wait-actions">
         <button id="btnWaitResync" class="subbtn resetbtn" type="button">🔄 結果を再確認</button>
@@ -272,7 +273,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=19"></script>
-<script src="game.js?v=19"></script>
+<script src="multi.js?v=20"></script>
+<script src="game.js?v=20"></script>
 </body>
 </html>
