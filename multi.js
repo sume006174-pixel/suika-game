@@ -13,15 +13,15 @@ const PLAY_POLL_MS = 1800;       // 対戦中・終了待機中の同期周期�
 const POST_TIMEOUT_MS = 8000;    // 1回のAPIリクエストのタイムアウト（8秒）
 
 const RULES = {
-  original: {
-    name: '🍉 オリジナル',
-    short: 'オリジナル',
-    desc: '通常ルールでスコア勝負！全員終了で最終スコアが確定し、順位を決定。',
+  mirror50: {
+    name: '🎯 ミラー50球',
+    short: 'ミラー50球',
+    desc: '全員同じツモ順で50球勝負！先に🍈メロンを作れば即勝利、達成者なしは50球後のスコア勝負！',
   },
   timelimit: {
     name: '⏱ タイムリミット',
     short: 'タイムリミット',
-    desc: '5分間のスコア勝負！雲の虹ゲージが0になると自動落下（序盤7秒→中盤4秒→終盤2秒）。',
+    desc: '3分間のスピード勝負！虹ゲージが5秒→3秒→1.8秒→終盤1秒へ段階加速！',
   },
   attack: {
     name: '⚡ アタック',
@@ -46,8 +46,9 @@ let myRole = 'guest'; // 'host' | 'guest'（明示選択・参加者は絶対に
 let joinedRoom = false;
 let roomId = null;
 let hostId = null;
-let selectedRule = 'original';
+let selectedRule = 'mirror50';
 let matchId = null;
+let matchSeed = 1;
 let players = [];
 let finishedMatchIds = new Set();
 let seenAttackIds = new Set();
@@ -192,6 +193,7 @@ function applyRoomSnapshot(room, incomingAttacks = []) {
     fill: Math.max(0, Math.min(100, Math.floor(Number(m.fill) || 0))),
     alive: !!m.alive,
     finished: !!m.finished,
+    targetCleared: !!m.targetCleared,
     finalScore: Math.max(0, Math.floor(Number(m.finalScore != null ? m.finalScore : m.score) || 0)),
     outOrder: Number(m.outOrder) || 0,
     reason: m.reason || '',
@@ -244,12 +246,12 @@ function applyRoomSnapshot(room, incomingAttacks = []) {
       }
     }
 
-    // サーバー側で全員finished→自動確定（status === 'finished'）されたら即リザルト遷移
+    // サーバー側で全員finishedまたはメロン達成→自動確定（status === 'finished'）されたら即リザルト遷移
     if (room.status === 'finished') {
       const standings = Array.isArray(room.standings) && room.standings.length > 0
         ? room.standings
         : computeLocalStandings();
-      finalizeMatch(standings, room.finishedAt || Date.now());
+      finalizeMatch(standings, room.finishedAt || Date.now(), room.targetWinnerId || null, room.targetWinnerName || '');
       return;
     }
 
@@ -271,8 +273,9 @@ function beginMatchFromRoom(room) {
   timeEndFallbackTimer = clearTimer(timeEndFallbackTimer);
   phase = 'playing';
   matchId = room.matchId || ('m_' + Date.now().toString(36));
+  matchSeed = (typeof room.seed === 'number' && room.seed > 0) ? Math.floor(room.seed) : 1;
   hostId = room.hostId || hostId;
-  selectedRule = RULES[room.rule] ? room.rule : 'original';
+  selectedRule = RULES[room.rule] ? room.rule : 'mirror50';
   myLiveState = { score: 0, fill: 0, alive: true };
   myFinishState = null;
   pendingAttacks = [];
@@ -281,6 +284,7 @@ function beginMatchFromRoom(room) {
 
   hooks.onMatchStart({
     matchId,
+    seed: matchSeed,
     rule: selectedRule,
     ruleInfo: RULES[selectedRule],
     players: players.slice(),
@@ -300,7 +304,10 @@ function computeLocalStandings() {
       return (b.finalScore || b.score || 0) - (a.finalScore || a.score || 0);
     });
   } else {
-    list.sort((a, b) => (b.finalScore || b.score || 0) - (a.finalScore || a.score || 0));
+    list.sort((a, b) => {
+      if (!!a.targetCleared !== !!b.targetCleared) return a.targetCleared ? -1 : 1;
+      return (b.finalScore || b.score || 0) - (a.finalScore || a.score || 0);
+    });
   }
   return list.map((p, idx) => ({
     rank: idx + 1,
@@ -308,11 +315,12 @@ function computeLocalStandings() {
     name: p.name || 'ゲスト',
     score: Math.max(0, Math.floor(p.finished ? (p.finalScore || p.score || 0) : (p.score || 0))),
     alive: !!p.alive,
+    targetCleared: !!p.targetCleared,
     reason: p.reason || '',
   }));
 }
 
-function finalizeMatch(standings, finishedAt = Date.now()) {
+function finalizeMatch(standings, finishedAt = Date.now(), targetWinnerId = null, targetWinnerName = '') {
   if (phase !== 'playing') return;
   phase = 'result';
   pollTimer = clearTimer(pollTimer);
@@ -327,6 +335,7 @@ function finalizeMatch(standings, finishedAt = Date.now()) {
     name: s.name || 'ゲスト',
     score: Math.max(0, Math.floor(Number(s.score) || 0)),
     alive: !!s.alive,
+    targetCleared: !!(s.targetCleared || (targetWinnerId && s.id === targetWinnerId)),
     reason: s.reason || '',
   }));
 
@@ -338,6 +347,8 @@ function finalizeMatch(standings, finishedAt = Date.now()) {
     myId: clientId,
     isHost: myRole === 'host',
     finishedAt,
+    targetWinnerId: targetWinnerId || null,
+    targetWinnerName: targetWinnerName || '',
   });
 }
 
@@ -409,9 +420,10 @@ async function runPollCycle() {
         payload.score = myFinishState.finalScore;
         payload.finalScore = myFinishState.finalScore;
         payload.fill = 100;
-        payload.alive = myFinishState.reason === 'win';
+        payload.alive = myFinishState.reason === 'win' || myFinishState.reason === 'balls50' || myFinishState.reason === 'melon';
         payload.finished = true;
         payload.reason = myFinishState.reason;
+        if (myFinishState.targetCleared) payload.targetCleared = true;
       } else {
         payload.score = myLiveState.score;
         payload.fill = myLiveState.fill;
@@ -592,6 +604,7 @@ window.SuikaMulti = {
       roomId,
       clientId,
       rule: selectedRule,
+      seed: Math.floor(Math.random() * 2147483646) + 1,
     }, gen);
     if (gen !== connGen || !active) return;
     if (data && data.ok && data.room) {
@@ -614,6 +627,28 @@ window.SuikaMulti = {
     }
   },
 
+  // ミラー50球でメロン(10段階目)を最速作成：サーバーへ即座にtargetCleared=trueを送信して勝利確定
+  reportTargetCleared(finalScore) {
+    if (phase !== 'playing') return;
+    const sc = Math.max(0, Math.floor(finalScore));
+    myFinishState = { finished: true, targetCleared: true, finalScore: sc, reason: 'melon' };
+    const me = players.find(p => p.id === clientId);
+    if (me) {
+      me.finished = true;
+      me.targetCleared = true;
+      me.finalScore = sc;
+      me.score = sc;
+      me.alive = true;
+      me.reason = 'melon';
+    }
+    hooks.onOpponentsUpdate(getOpponents());
+    hooks.onWaitingUpdate(getMatchPlayersSnapshot());
+    if (!pollInFlight) {
+      pollTimer = clearTimer(pollTimer);
+      runPollCycle();
+    }
+  },
+
   reportMyFinish(finalScore, reason = 'gameover') {
     if (phase !== 'playing') return;
     const sc = Math.max(0, Math.floor(finalScore));
@@ -624,7 +659,7 @@ window.SuikaMulti = {
         me.finished = true;
         me.finalScore = sc;
         me.score = sc;
-        me.alive = reason === 'win';
+        me.alive = reason === 'win' || reason === 'balls50' || reason === 'melon';
         me.reason = reason;
       }
     }

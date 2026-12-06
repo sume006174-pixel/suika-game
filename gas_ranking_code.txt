@@ -26,7 +26,7 @@ const VS_CACHE_TTL_SEC = 1800;     // 30分
 const VS_LOBBY_HOST_TTL_MS = 90000;// ホストの最終更新から90秒以内のロビーのみ参加受付
 const VS_MEMBER_TTL_MS = 90000;    // 90秒応答がないロビー参加者を自動整理
 const VS_MAX_PLAYERS = 4;
-const VS_VALID_RULES = { original: true, timelimit: true, attack: true };
+const VS_VALID_RULES = { mirror50: true, timelimit: true, attack: true };
 
 /**
  * GETリクエスト
@@ -341,6 +341,7 @@ function makeVsMember_(id, name, isHost, now) {
     fill: 0,
     alive: true,
     finished: false,
+    targetCleared: false,
     finalScore: 0,
     finishedAt: 0,
     outOrder: 0,
@@ -350,7 +351,7 @@ function makeVsMember_(id, name, isHost, now) {
 
 function sanitizeRule_(rule) {
   const r = sanitizeText_(rule, 20);
-  return VS_VALID_RULES[r] ? r : 'original';
+  return VS_VALID_RULES[r] ? r : 'mirror50';
 }
 
 function computeVsStandings_(room) {
@@ -360,6 +361,16 @@ function computeVsStandings_(room) {
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
       if ((b.outOrder || 0) !== (a.outOrder || 0)) return (b.outOrder || 0) - (a.outOrder || 0);
       return (b.finalScore || b.score || 0) - (a.finalScore || a.score || 0);
+    });
+  } else if (room.rule === 'mirror50') {
+    list.sort(function (a, b) {
+      const aWin = !!(a.targetCleared || (room.targetWinnerId && a.id === room.targetWinnerId));
+      const bWin = !!(b.targetCleared || (room.targetWinnerId && b.id === room.targetWinnerId));
+      if (aWin !== bWin) return aWin ? -1 : 1;
+      const sa = a.finished ? (a.finalScore || a.score || 0) : (a.score || 0);
+      const sb = b.finished ? (b.finalScore || b.score || 0) : (b.score || 0);
+      if (sb !== sa) return sb - sa;
+      return 0;
     });
   } else {
     list.sort(function (a, b) {
@@ -378,6 +389,7 @@ function computeVsStandings_(room) {
       name: m.name || 'ゲスト',
       score: sc,
       alive: !!m.alive,
+      targetCleared: !!(m.targetCleared || (room.targetWinnerId && m.id === room.targetWinnerId)),
       reason: m.reason || '',
     };
   });
@@ -403,6 +415,9 @@ function publicVsRoom_(room) {
     hostId: room.hostId,
     rule: room.rule,
     status: room.status,
+    seed: room.seed || 0,
+    targetWinnerId: room.targetWinnerId || null,
+    targetWinnerName: room.targetWinnerName || '',
     updatedAt: room.updatedAt,
     hostSeenAt: room.hostSeenAt,
     startAt: room.startAt || 0,
@@ -416,6 +431,7 @@ function publicVsRoom_(room) {
         fill: m.fill || 0,
         alive: !!m.alive,
         finished: !!m.finished,
+        targetCleared: !!m.targetCleared,
         finalScore: m.finalScore || 0,
         finishedAt: m.finishedAt || 0,
         outOrder: m.outOrder || 0,
@@ -437,6 +453,9 @@ function handleVsCreate_(body) {
     hostId: clientId,
     rule: rule,
     status: 'lobby',
+    seed: 0,
+    targetWinnerId: null,
+    targetWinnerName: '',
     createdAt: now,
     updatedAt: now,
     hostSeenAt: now,
@@ -522,8 +541,12 @@ function handleVsStart_(body) {
   }
 
   if (body.rule) room.rule = sanitizeRule_(body.rule);
+  const rawSeed = Math.floor(Number(body.seed));
+  room.seed = (isFinite(rawSeed) && rawSeed > 0) ? (rawSeed % 2147483647) : (Math.floor(Math.random() * 2147483646) + 1);
   room.status = 'playing';
   room.matchId = 'm_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  room.targetWinnerId = null;
+  room.targetWinnerName = '';
   room.startAt = now + 3000;
   room.finishedAt = 0;
   room.outSeq = 0;
@@ -538,6 +561,7 @@ function handleVsStart_(body) {
     m.fill = 0;
     m.alive = true;
     m.finished = false;
+    m.targetCleared = false;
     m.finalScore = 0;
     m.finishedAt = 0;
     m.outOrder = 0;
@@ -590,17 +614,32 @@ function handleVsSync_(body) {
         if (typeof body.alive === 'boolean') {
           me.alive = body.alive;
         }
-        if (body.finished === true) {
+        if (body.targetCleared === true && room.rule === 'mirror50' && !room.targetWinnerId) {
+          const rawFinal = body.finalScore != null ? Number(body.finalScore) : Number(body.score);
+          const finalSc = isFinite(rawFinal) ? Math.max(me.score, Math.floor(rawFinal)) : me.score;
+          me.targetCleared = true;
+          me.finished = true;
+          me.alive = true;
+          me.reason = 'melon';
+          me.finalScore = finalSc;
+          me.score = finalSc;
+          me.finishedAt = now;
+          room.targetWinnerId = me.id;
+          room.targetWinnerName = me.name;
+          room.status = 'finished';
+          room.finishedAt = now;
+          room.standings = computeVsStandings_(room);
+        } else if (body.finished === true) {
           const reason = sanitizeText_(body.reason, 20) || 'gameover';
           const rawFinal = body.finalScore != null ? Number(body.finalScore) : Number(body.score);
           const finalSc = isFinite(rawFinal) ? Math.max(0, Math.floor(rawFinal)) : me.score;
           me.finished = true;
           me.reason = reason;
-          me.alive = (reason === 'win');
+          me.alive = (reason === 'win' || reason === 'balls50' || reason === 'melon');
           me.finalScore = finalSc;
           me.score = finalSc;
           me.finishedAt = now;
-          if (reason !== 'win') {
+          if (reason !== 'win' && reason !== 'melon') {
             room.outSeq = (room.outSeq || 0) + 1;
             me.outOrder = room.outSeq;
           }
@@ -728,6 +767,9 @@ function handleVsReset_(body) {
   if (room && (!roomId || room.roomId === roomId) && room.hostId === clientId) {
     room.status = 'lobby';
     room.matchId = null;
+    room.seed = 0;
+    room.targetWinnerId = null;
+    room.targetWinnerName = '';
     room.startAt = 0;
     room.finishedAt = 0;
     room.outSeq = 0;

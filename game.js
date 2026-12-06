@@ -27,7 +27,8 @@ const DOUBLE_SUIKA = 66;
 const WALL = 12, IN_L = 12, IN_R = 412, VIEW_W = 424;
 const BOX_TOP = 130, DEAD_Y = 150, FLOOR = 660, VIEW_H = 672;
 const CLOUD_Y = 26;
-const COOLDOWN = 450, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
+const COOLDOWN = 450, MULTI_COOLDOWN = 600, OVER_LIMIT = 2500, SETTLE_AGE = 1200;
+const MIRROR_BALLS = 50, MELON_LEVEL = 9; // メロン = 10段階目（0始まりで9）
 const RANK_KEY = 'suika_ranking_v1';
 const MATCH_KEY = 'suika_matches_v1';
 const NICK_KEY = 'suika_nickname';
@@ -695,7 +696,16 @@ function resize() {
 function drawNext() {
   const c = $('next'), g = c.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
-  if (nextLvl == null) return;
+  if (nextLvl == null) {
+    if (gameMode === 'multi' && multiRule === 'mirror50') {
+      g.fillStyle = '#b48a62';
+      g.font = '900 22px system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('ー', 60, 62);
+    }
+    return;
+  }
   const r = FRUITS[nextLvl].r, s = 34 / Math.max(r, 20);
   g.save(); g.translate(60, 66); g.scale(s, s); drawFruit(g, nextLvl, r); g.restore();
 }
@@ -760,14 +770,21 @@ let mergeQueue = [], particles = [], rings = [], popups = [];
 let physicsNow = performance.now();
 
 // ===== 対戦モード状態 =====
-const TIMELIMIT_MS = 300000; // 5分間
+const TIMELIMIT_MS = 180000; // 3分間（180秒）
 let gameMode = 'solo';       // 'solo' | 'multi'
-let multiRule = 'original';  // 'original' | 'timelimit' | 'attack'
+let multiRule = 'mirror50';  // 'mirror50' | 'timelimit' | 'attack'
+let multiSeed = 1;
+let mirrorQueue = [];
+let mirrorNextIdx = 0;
+let mirrorDropsLeft = MIRROR_BALLS;
+let mirrorSettling = false;
+let mirrorSettleIdle = 0;
+let mirrorSettleTotal = 0;
 let countdownActive = false;
 let countdownTimers = [];
 let multiTimeLeft = TIMELIMIT_MS;
-let autoDropLimit = 7000;
-let autoDropLeft = 7000;
+let autoDropLimit = 5000;
+let autoDropLeft = 5000;
 let attackMerges = 0;
 let attackStock = [];
 let attackVictoryWon = false;
@@ -775,11 +792,39 @@ let battleAlertTimer = null;
 
 const randLvl = () => Math.floor(Math.random() * 5);
 
+// シード付き決定的擬似乱数（Mulberry32）：全端末で1球目〜50球目まで完全に同一のツモ順を生成
+function createSeededRng(seed) {
+  let a = (Math.floor(Number(seed)) || 1) >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildMirrorQueue(seed) {
+  const rng = createSeededRng(seed);
+  const q = [];
+  for (let i = 0; i < MIRROR_BALLS; i++) {
+    q.push(Math.floor(rng() * 5));
+  }
+  return q;
+}
+
+function updateMirrorBarUI() {
+  const rem = $('mirrorRemain');
+  if (rem) rem.textContent = String(Math.max(0, mirrorDropsLeft));
+  const box = $('mirrorBallsBox');
+  if (box) box.classList.toggle('low', mirrorDropsLeft <= 10);
+}
+
 function getAutoDropDuration() {
   const sec = multiTimeLeft / 1000;
-  if (sec > 120) return 7000; // 序盤(5:00〜2:00): 約7秒
-  if (sec > 60) return 4000;  // 中盤(2:00〜1:00): 約4秒
-  return 2000;                // 終盤(1:00〜0:00): 約2秒
+  if (sec > 120) return 5000; // 残り 3:00〜2:00：約5.0秒
+  if (sec > 60) return 3000;  // 残り 2:00〜1:00：約3.0秒
+  if (sec > 30) return 1800;  // 残り 1:00〜0:30：約1.8秒
+  return 1000;                // 残り 0:30〜0:00：約1.0秒（終盤ラッシュ！）
 }
 
 function resetAutoDropGauge() {
@@ -914,6 +959,7 @@ function syncGiveupBtn() {
 function applyModeClasses() {
   const isMulti = gameMode === 'multi';
   document.body.classList.toggle('multi-active', isMulti);
+  document.body.classList.toggle('multi-mirror50', isMulti && multiRule === 'mirror50');
   document.body.classList.toggle('multi-timelimit', isMulti && multiRule === 'timelimit');
   document.body.classList.toggle('multi-attack', isMulti && multiRule === 'attack');
   const tag = $('battleRuleTag');
@@ -935,14 +981,31 @@ function reset() {
   attackStock = [];
   attackVictoryWon = false;
   victoryPromptOpen = false;
+  mirrorSettling = false;
+  mirrorSettleIdle = 0;
+  mirrorSettleTotal = 0;
   hideBattleAlert();
   if ($('spectateBanner')) $('spectateBanner').classList.remove('show');
   if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
   if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
   setScore(0); over = false; overTimer = 0; danger = false;
-  curLvl = randLvl(); nextLvl = randLvl(); cooldownUntil = 0; startBest = best;
+  if (gameMode === 'multi' && multiRule === 'mirror50') {
+    mirrorQueue = buildMirrorQueue(multiSeed);
+    mirrorDropsLeft = MIRROR_BALLS;
+    curLvl = mirrorQueue[0];
+    nextLvl = mirrorQueue[1];
+    mirrorNextIdx = 2;
+  } else {
+    mirrorQueue = [];
+    mirrorDropsLeft = MIRROR_BALLS;
+    mirrorNextIdx = 0;
+    curLvl = randLvl();
+    nextLvl = randLvl();
+  }
+  cooldownUntil = 0; startBest = best;
   resetAutoDropGauge();
   updateBattleTimerUI();
+  updateMirrorBarUI();
   renderAttackBar();
   drawNext(); drawRing(); syncGiveupBtn();
 }
@@ -1014,6 +1077,30 @@ function processMerges(now) {
     popups.push({ x, y: y - nr * .3, text: '+' + FRUITS[nl].score, t: 0 });
     Audio.pop(nl);
     onAttackMerge(nl);
+    if (gameMode === 'multi' && multiRule === 'mirror50' && !over) {
+      if (mirrorSettling) mirrorSettleIdle = 0;
+      if (nl >= MELON_LEVEL) {
+        triggerMirrorMelonWin();
+        return;
+      }
+    }
+  }
+}
+
+function triggerMirrorMelonWin() {
+  if (over || gameMode !== 'multi' || multiRule !== 'mirror50') return;
+  over = true;
+  aiming = false;
+  mirrorSettling = false;
+  syncGiveupBtn();
+  Audio.win();
+  showBattleAlert('🍈 メロン達成！一番乗りで勝利！');
+  if (window.SuikaMulti) {
+    SuikaMulti.reportTargetCleared(score);
+    if (SuikaMulti.phase === 'playing') {
+      showWaitingOverlay();
+      updateWaitSyncStatus('🍈 メロン達成！勝利結果を確定中…', false);
+    }
   }
 }
 
@@ -1100,10 +1187,22 @@ window.addEventListener('contextmenu', e => e.preventDefault());
 function drop() {
   const now = performance.now();
   if (!running || over || rankOpen || giveupOpen || countdownActive || victoryPromptOpen || homeConfirmOpen || curLvl == null || now < cooldownUntil) return;
+  if (gameMode === 'multi' && multiRule === 'mirror50' && mirrorDropsLeft <= 0) return;
   clampAim();
   makeFruit(curLvl, aimX, CLOUD_Y + 22 + FRUITS[curLvl].r, now, true, -1);
   Audio.drop();
-  curLvl = null; cooldownUntil = now + COOLDOWN;
+  curLvl = null;
+  cooldownUntil = now + (gameMode === 'multi' ? MULTI_COOLDOWN : COOLDOWN);
+  if (gameMode === 'multi' && multiRule === 'mirror50') {
+    mirrorDropsLeft = Math.max(0, mirrorDropsLeft - 1);
+    updateMirrorBarUI();
+    if (mirrorDropsLeft === 0) {
+      mirrorSettling = true;
+      mirrorSettleIdle = 0;
+      mirrorSettleTotal = 0;
+      showBattleAlert('🎯 50球目落下！連鎖が落ち着くと確定…');
+    }
+  }
   resetAutoDropGauge();
 }
 
@@ -1592,12 +1691,13 @@ function finishAsAttackWinner() {
   }
 }
 
-function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, finishedAt }) {
+function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, finishedAt, targetWinnerId, targetWinnerName }) {
   clearCountdownTimers();
   closeGiveup();
   closeHomeConfirm();
   hideWaitingOverlay();
   victoryPromptOpen = false;
+  mirrorSettling = false;
   if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
   if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
   running = false;
@@ -1625,16 +1725,31 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
       const sc = document.createElement('span');
       sc.className = 'res-score';
       sc.textContent = (st.score || 0).toLocaleString('ja-JP');
+      const isMelonWin = !!(st.targetCleared || (targetWinnerId && st.id === targetWinnerId));
       const tag = document.createElement('span');
-      tag.className = 'res-tag' + (st.alive ? '' : ' dead');
-      tag.textContent = rule === 'attack' ? (st.alive ? '生存' : '脱落') : (st.alive ? '完走' : '終了');
+      tag.className = 'res-tag' + (isMelonWin || st.alive ? '' : ' dead');
+      if (isMelonWin) {
+        tag.textContent = '🍈 達成';
+      } else if (rule === 'mirror50') {
+        tag.textContent = st.reason === 'balls50' ? '50球完了' : '終了';
+      } else if (rule === 'attack') {
+        tag.textContent = st.alive ? '生存' : '脱落';
+      } else {
+        tag.textContent = st.alive ? '完走' : '終了';
+      }
       li.appendChild(pos); li.appendChild(nm); li.appendChild(sc); li.appendChild(tag);
       ul.appendChild(li);
     });
   }
   const myRank = (standings || []).findIndex(s => s.id === myId) + 1;
   const title = $('resultTitle');
-  if (title) title.textContent = myRank === 1 ? '🎉 優勝！1位おめでとう！' : `🏆 対戦リザルト（${myRank || '-'}位）`;
+  if (title) {
+    if (rule === 'mirror50' && targetWinnerName) {
+      title.textContent = `🍈 ${targetWinnerName}がメロン一番乗りで勝利！`;
+    } else {
+      title.textContent = myRank === 1 ? '🎉 優勝！1位おめでとう！' : `🏆 対戦リザルト（${myRank || '-'}位）`;
+    }
+  }
   $('resultOverlay').classList.add('show');
 
   const safeMatchId = matchId || ('m_' + Date.now().toString(36));
@@ -1660,12 +1775,12 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
       score: Math.max(0, Math.floor(s.score || 0)),
       alive: !!s.alive,
     }));
-    const ruleLabel = (ruleInfo && ruleInfo.short) || rule || 'オリジナル';
+    const ruleLabel = (ruleInfo && ruleInfo.short) || rule || 'ミラー50球';
     const record = {
       matchId: safeMatchId,
       date: formatDateTime(new Date(finishedAt || Date.now())),
       rule: ruleLabel,
-      ruleKey: rule || 'original',
+      ruleKey: rule || 'mirror50',
       winner: members[0] ? members[0].name : 'ゲスト',
       members,
       summary: members.map(m => `${m.rank}位 ${m.name}(${m.score})`).join(' / '),
@@ -1729,7 +1844,8 @@ if (window.SuikaMulti) {
     },
     onMatchStart: info => {
       gameMode = 'multi';
-      multiRule = info.rule;
+      multiRule = info.rule || 'mirror50';
+      multiSeed = (typeof info.seed === 'number' && info.seed > 0) ? Math.floor(info.seed) : 1;
       victoryPromptOpen = false;
       attackVictoryWon = false;
       closeHomeConfirm();
@@ -2114,11 +2230,30 @@ function loop(now) {
       acc -= STEP;
     }
     if (curLvl == null && now >= cooldownUntil) {
-      curLvl = nextLvl; nextLvl = randLvl(); clampAim(); drawNext();
-      resetAutoDropGauge();
+      if (gameMode === 'multi' && multiRule === 'mirror50') {
+        if (mirrorDropsLeft > 0) {
+          curLvl = nextLvl;
+          nextLvl = mirrorNextIdx < mirrorQueue.length ? mirrorQueue[mirrorNextIdx++] : null;
+          clampAim();
+          drawNext();
+        }
+      } else {
+        curLvl = nextLvl; nextLvl = randLvl(); clampAim(); drawNext();
+        resetAutoDropGauge();
+      }
     }
 
-    // タイムリミットモード：5分間カウントダウン & 虹ゲージ自動落下
+    // ミラー50球：50球目を落としたあと、進化連鎖が落ち着いたら50球完了として確定送信
+    if (gameMode === 'multi' && multiRule === 'mirror50' && mirrorSettling && !over) {
+      mirrorSettleIdle += dt;
+      mirrorSettleTotal += dt;
+      if (mirrorSettleIdle >= 2000 || mirrorSettleTotal >= 5500) {
+        mirrorSettling = false;
+        gameOver(true, 'balls50');
+      }
+    }
+
+    // タイムリミットモード：3分間カウントダウン & 段階加速虹ゲージ自動落下
     if (gameMode === 'multi' && multiRule === 'timelimit') {
       multiTimeLeft = Math.max(0, multiTimeLeft - dt);
       updateBattleTimerUI();

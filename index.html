@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
 <div id="app">
@@ -25,7 +25,7 @@
       <div class="score-main">
         <div class="score-top-row">
           <div class="label">SCORE</div>
-          <div id="battleTimer" class="battle-timer">5:00</div>
+          <div id="battleTimer" class="battle-timer">3:00</div>
         </div>
         <div id="score">0</div>
         <div class="best" id="bestRow">BEST <span id="best">0</span></div>
@@ -51,6 +51,12 @@
       <button id="btnBgm" class="tgl on" type="button" aria-label="BGM"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 17.2V6.6l9-1.8v10.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="17.2" r="2.6" fill="currentColor"/><circle cx="16" cy="15.4" r="2.6" fill="currentColor"/></svg></button>
     </div>
   </header>
+
+  <!-- ミラー50球時のみ表示：残り球数 & 目標フルーツ -->
+  <section id="mirrorBar" aria-label="ミラー50球ステータス">
+    <div id="mirrorBallsBox" class="mirror-balls">残り <b id="mirrorRemain">50</b><span>/50 球</span></div>
+    <div class="mirror-target">目標：<b>🍈メロン</b></div>
+  </section>
 
   <main id="stage">
     <canvas id="game"></canvas>
@@ -85,7 +91,7 @@
   <!-- タイトル（モード選択） -->
   <div id="startOverlay" class="overlay show">
     <div class="card start-card">
-      <div class="app-ver" aria-label="アプリバージョン">v20</div>
+      <div class="app-ver" aria-label="アプリバージョン">v21</div>
       <h1><span>スイカ</span>ゲーム</h1>
       <p>指で左右になぞって位置を決め、<br>離すとフルーツが落ちるよ！</p>
       <label class="nick-box" for="nickStart">
@@ -134,11 +140,11 @@
       <div class="lobby-section">
         <div class="lobby-label">対戦ルール <span id="lobbyRuleNote" class="rule-note">（ホストが選択）</span></div>
         <div id="ruleTabs" class="rule-tabs">
-          <button class="rule-tab active" type="button" data-rule="original">🍉 オリジナル</button>
+          <button class="rule-tab active" type="button" data-rule="mirror50">🎯 ミラー50球</button>
           <button class="rule-tab" type="button" data-rule="timelimit">⏱ タイムリミット</button>
           <button class="rule-tab" type="button" data-rule="attack">⚡ アタック</button>
         </div>
-        <div id="ruleDesc" class="rule-desc">通常ルールでスコア勝負！全員終了で最終スコアが確定し、順位を決定。</div>
+        <div id="ruleDesc" class="rule-desc">全員同じツモ順で50球勝負！先に🍈メロンを作れば即勝利、達成者なしは50球後のスコア勝負！</div>
       </div>
       <div class="lobby-actions">
         <button id="btnMatchStart" class="bigbtn multibtn" type="button" disabled>2人以上集まると開始できます</button>
@@ -273,7 +279,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=20"></script>
-<script src="game.js?v=20"></script>
+<script src="multi.js?v=21"></script>
+<script src="game.js?v=21"></script>
 </body>
 </html>
