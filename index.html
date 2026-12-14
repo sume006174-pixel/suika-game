@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
 <div id="app">
@@ -25,6 +25,7 @@
       <div class="score-main">
         <div class="score-top-row">
           <div class="label">SCORE</div>
+          <span id="soloModePill" class="solo-mode-pill">🍉 ノーマル</span>
           <div id="battleTimer" class="battle-timer">3:00</div>
         </div>
         <div id="score">0</div>
@@ -52,15 +53,16 @@
     </div>
   </header>
 
-  <!-- ミラー100球時のみ表示：残り球数 & 目標フルーツ -->
-  <section id="mirrorBar" aria-label="ミラー100球ステータス">
+  <!-- 100球チャレンジ／ミラー100球時のみ表示：残り球数 & 目標・ツモ表示 -->
+  <section id="mirrorBar" aria-label="100球ステータス">
     <div id="mirrorBallsBox" class="mirror-balls">残り <b id="mirrorRemain">100</b><span>/100 球</span></div>
-    <div class="mirror-target">目標：<b>🍈メロン</b></div>
+    <div id="mirrorTargetPill" class="mirror-target">目標：<b>🍈メロン</b></div>
   </section>
 
   <main id="stage">
     <canvas id="game"></canvas>
     <div id="battleAlert" role="status" aria-live="assertive"></div>
+    <div id="melonCutin" role="status" aria-live="assertive">🍈✨ メロン達成！残り球でハイスコアを目指そう！ ✨🍈</div>
     <div id="spectateBanner">👀 決着待ち… 他プレイヤーの結果を待機中</div>
     <div id="victoryBanner">
       <span>🎉 勝利確定！</span>
@@ -91,7 +93,7 @@
   <!-- タイトル（モード選択） -->
   <div id="startOverlay" class="overlay show">
     <div class="card start-card">
-      <div class="app-ver" aria-label="アプリバージョン">v22</div>
+      <div class="app-ver" aria-label="アプリバージョン">v23</div>
       <h1><span>スイカ</span>ゲーム</h1>
       <p>指で左右になぞって位置を決め、<br>離すとフルーツが落ちるよ！</p>
       <label class="nick-box" for="nickStart">
@@ -103,6 +105,44 @@
         <button id="btnMulti" class="bigbtn multibtn" type="button">👥 みんなで対戦（2〜4人）</button>
         <button id="btnStartRank" class="subbtn" type="button">🏆 ランキング・対戦戦歴</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 1人プレイ モード選択 -->
+  <div id="soloOverlay" class="overlay">
+    <div class="card solo-card">
+      <h2>🍉 1人プレイ モード選択</h2>
+      <div class="solo-list">
+        <button id="btnSoloNormal" class="solo-opt normal" type="button">
+          <div class="so-head">
+            <span class="so-title">🍉 ノーマル（通常）</span>
+            <span class="so-best">BEST <b id="bestSoloNormal">0</b></span>
+          </div>
+          <div class="so-desc">エンドレスでスイカ＆ハイスコアを目指す定番ルール</div>
+        </button>
+
+        <div class="solo-opt-box">
+          <div class="so-head">
+            <span class="so-title">🎯 100球チャレンジ</span>
+            <span class="so-best">BEST <b id="bestSolo100">0</b></span>
+          </div>
+          <div class="so-desc">100球限定でハイスコア勝負！途中メロン達成でお祝い演出</div>
+          <div class="seed-toggle" role="group" aria-label="ツモ順の選択">
+            <button id="btnSeedRandom" class="seed-btn active" type="button">🎲 ランダム</button>
+            <button id="btnSeedDaily" class="seed-btn" type="button">📅 今日の共通ツモ <small id="dailyDateBadge"></small></button>
+          </div>
+          <button id="btnSolo100" class="bigbtn solo-go-btn green" type="button">🎯 100球チャレンジを遊ぶ</button>
+        </div>
+
+        <button id="btnSoloTime" class="solo-opt timelimit" type="button">
+          <div class="so-head">
+            <span class="so-title">⏱️ タイムリミット（3分）</span>
+            <span class="so-best">BEST <b id="bestSoloTime">0</b></span>
+          </div>
+          <div class="so-desc">3分間勝負！虹ゲージが5秒→3秒→1.8秒→終盤1秒へ加速</div>
+        </button>
+      </div>
+      <button id="btnSoloBack" class="subbtn solo-back" type="button">🏠 トップに戻る</button>
     </div>
   </div>
 
@@ -208,7 +248,8 @@
   <!-- 1人用ゲームオーバー -->
   <div id="overOverlay" class="overlay">
     <div class="card">
-      <h2>ゲームオーバー</h2>
+      <h2 id="overTitle">ゲームオーバー</h2>
+      <div id="overModeBadge" class="over-mode-badge"></div>
       <div class="final">SCORE <b id="finalScore">0</b></div>
       <div class="final small">BEST <b id="finalBest">0</b></div>
       <div id="newRecord">🎉 ハイスコア更新！</div>
@@ -221,7 +262,7 @@
     </div>
   </div>
 
-  <!-- ランキング & 対戦戦歴モーダル（2タブ切り替え） -->
+  <!-- ランキング & 対戦戦歴モーダル（2タブ + モード別TOP100切り替え） -->
   <div id="rankOverlay" class="overlay">
     <div class="card rank-card">
       <div class="modal-tabs" role="tablist">
@@ -230,6 +271,11 @@
       </div>
 
       <div id="panelScore" class="tab-panel active">
+        <div id="rankModeTabs" class="rank-mode-tabs" role="tablist" aria-label="モード別ランキング">
+          <button class="rmode-tab active" type="button" data-rmode="normal">🍉 ノーマル</button>
+          <button class="rmode-tab" type="button" data-rmode="100balls">🎯 100球</button>
+          <button class="rmode-tab" type="button" data-rmode="timelimit">⏱️ 3分</button>
+        </div>
         <div class="rank-subbar">
           <label class="nick-inline" for="nickRank">
             <span>なまえ</span>
@@ -279,7 +325,7 @@
   </div>
 </div>
 <script src="lib/matter.min.js"></script>
-<script src="multi.js?v=22"></script>
-<script src="game.js?v=22"></script>
+<script src="multi.js?v=23"></script>
+<script src="game.js?v=23"></script>
 </body>
 </html>

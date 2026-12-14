@@ -10,7 +10,9 @@
  *    - 初回時：種類「ウェブアプリ」、実行ユーザー「自分」、アクセスできるユーザー「全員」でデプロイし、URLを game.js の RANKING_API_URL に貼ります。
  *
  * 【構成】
- * - 1シート目：個人スコアTOP 100（従来のフォーマットと100%互換）
+ * - 1シート目：個人スコアTOP 100（ノーマル／従来のフォーマットと100%互換）
+ * - 「ランキング_100球」シート：100球チャレンジ TOP 100（無ければ自動作成）
+ * - 「ランキング_3分」シート：タイムリミット（3分） TOP 100（無ければ自動作成）
  * - 「対戦履歴」シート：マルチ対戦の戦歴を自動保存（シートが無ければ自動作成）
  * - CacheService.getScriptCache()（キー：suika_vs_room / 30分保持）：
  *   マルチ対戦のリアルタイム同期専用メモリ（スプレッドシートへ書かないため超高速）
@@ -19,6 +21,8 @@
 const MAX_TOP = 100;
 const MAX_MATCHES = 100;
 const MATCH_SHEET_NAME = '対戦履歴';
+const RANK_SHEET_100BALLS = 'ランキング_100球';
+const RANK_SHEET_TIMELIMIT = 'ランキング_3分';
 
 // マルチ対戦（CacheService）設定
 const VS_CACHE_KEY = 'suika_vs_room';
@@ -30,7 +34,7 @@ const VS_VALID_RULES = { mirror50: true, timelimit: true, attack: true };
 
 /**
  * GETリクエスト
- * - 通常（パラメータなし / ?type=score）：上位100件の個人スコアランキングを返す
+ * - 通常（パラメータなし / ?type=score&mode=normal|100balls|timelimit）：指定モードの上位100件スコアランキングを返す
  * - ?type=matches：直近100件の対戦戦歴を新しい順で返す
  */
 function doGet(e) {
@@ -42,10 +46,11 @@ function doGet(e) {
       const matches = getRecentMatches_(matchSheet, MAX_MATCHES);
       return jsonResponse_({ ok: true, total: totalMatches, matches: matches });
     }
-    const sheet = ensureSheet_();
+    const mode = normalizeRankMode_(e && e.parameter ? e.parameter.mode : 'normal');
+    const sheet = ensureSheet_(mode);
     const allRows = readAllRows_(sheet);
     const topList = sortAndSliceRanking_(allRows, MAX_TOP);
-    return jsonResponse_({ ok: true, total: allRows.length, top10: topList });
+    return jsonResponse_({ ok: true, mode: mode, total: allRows.length, top10: topList });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
   }
@@ -86,8 +91,15 @@ function doPost(e) {
 }
 
 // ============================================================
-// 個人スコアランキング処理（100%後方互換）
+// モード別 個人スコアランキング処理（normalは既存1シート目と100%後方互換）
 // ============================================================
+
+function normalizeRankMode_(v) {
+  const m = sanitizeText_(v, 24).toLowerCase();
+  if (m === '100balls') return '100balls';
+  if (m === 'timelimit') return 'timelimit';
+  return 'normal';
+}
 
 function handleScorePost_(body) {
   const score = Math.floor(Number(body.score));
@@ -95,13 +107,14 @@ function handleScorePost_(body) {
     return jsonResponse_({ ok: false, error: 'Invalid score' });
   }
 
+  const mode = normalizeRankMode_(body.mode);
   const id = sanitizeText_(body.id, 64) || Utilities.getUuid();
   const name = sanitizeName_(body.name);
   const now = new Date();
   const dateStr = normalizeDateStr_(body.date, now);
   const nowIso = Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
 
-  const sheet = ensureSheet_();
+  const sheet = ensureSheet_(mode);
   const allRows = readAllRows_(sheet);
 
   let targetId = id;
@@ -138,15 +151,27 @@ function handleScorePost_(body) {
     }
   }
 
-  return jsonResponse_({ ok: true, duplicate: isDuplicate, rank: rank, total: freshRows.length, top10: topList });
+  return jsonResponse_({ ok: true, mode: mode, duplicate: isDuplicate, rank: rank, total: freshRows.length, top10: topList });
 }
 
-function ensureSheet_() {
+function ensureSheet_(mode) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheets()[0];
+  const m = normalizeRankMode_(mode);
+  let sheet;
+  let headerBg = '#f3dfb8';
+  if (m === '100balls') {
+    sheet = ss.getSheetByName(RANK_SHEET_100BALLS) || ss.insertSheet(RANK_SHEET_100BALLS);
+    headerBg = '#d8f0d8';
+  } else if (m === 'timelimit') {
+    sheet = ss.getSheetByName(RANK_SHEET_TIMELIMIT) || ss.insertSheet(RANK_SHEET_TIMELIMIT);
+    headerBg = '#ffe4c4';
+  } else {
+    // normal（省略時）：既存の1シート目をそのまま使用（既存データ保護）
+    sheet = ss.getSheets()[0];
+  }
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, 5).setValues([['ID', 'ニックネーム', 'スコア', '日付', '登録日時']]);
-    sheet.getRange(1, 1, 1, 5).setFontWeight('bold').setBackground('#f3dfb8');
+    sheet.getRange(1, 1, 1, 5).setFontWeight('bold').setBackground(headerBg);
     sheet.setFrozenRows(1);
   }
   return sheet;

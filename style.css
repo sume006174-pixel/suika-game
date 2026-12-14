@@ -64,14 +64,23 @@ body.multi-active #hud { height: 64px; gap: 6px; }
   display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 5px;
 }
 .score-main { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
-.score-top-row { display: flex; align-items: center; gap: 6px; }
+.score-top-row { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+.solo-mode-pill {
+  display: inline-block; font-size: 9.5px; font-weight: 900;
+  color: #8c5222; background: #fff0cf; border: 1.5px solid #d9a76a;
+  padding: 1px 6px; border-radius: 999px; white-space: nowrap; line-height: 1.25;
+}
+body.solo-100balls .solo-mode-pill { background: #e3f7e8; border-color: #6ab97d; color: #206832; }
+body.solo-timelimit .solo-mode-pill { background: #ffeed9; border-color: #e88a3c; color: #b44c0c; }
+body.multi-active .solo-mode-pill { display: none; }
 .battle-timer {
   display: none; font-size: 12px; font-weight: 900; color: #fff;
   background: linear-gradient(135deg, #2f9e44, #2b8a3e);
   padding: 1px 8px; border-radius: 999px; font-variant-numeric: tabular-nums;
   box-shadow: 0 1px 0 #1f632d; white-space: nowrap;
 }
-body.multi-timelimit .battle-timer { display: inline-block; }
+body.multi-timelimit .battle-timer,
+body.solo-timelimit .battle-timer { display: inline-block; }
 .battle-timer.warn { background: linear-gradient(135deg, #f08c00, #e8590c); }
 .battle-timer.urgent { background: linear-gradient(135deg, #e03131, #c92a2a); animation: pulse .5s infinite alternate; }
 #score { font-size: 30px; font-weight: 900; line-height: 1; color: #e2682a; text-shadow: 0 2px 0 #fff; }
@@ -115,14 +124,15 @@ body.multi-active .tgl { width: 32px; height: 24px; border-radius: 8px; }
 .tgl.off { opacity: .4; filter: grayscale(1); }
 .tgl.off svg { color: #999; }
 
-/* ===== ミラー100球ステータスバー ===== */
+/* ===== 100球チャレンジ／ミラー100球ステータスバー ===== */
 #mirrorBar {
   display: none; flex: none; height: 34px; margin-top: 4px;
   background: rgba(255, 250, 236, .92); border: 2.5px solid #59a85c; border-radius: 12px;
   box-shadow: 0 2px 0 #3f8442; padding: 0 12px;
   align-items: center; justify-content: space-between; gap: 8px;
 }
-body.multi-mirror50 #mirrorBar { display: flex; }
+body.multi-mirror50 #mirrorBar,
+body.solo-100balls #mirrorBar { display: flex; }
 .mirror-balls {
   font-size: 13px; font-weight: 900; color: #6b3f1d; white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -154,6 +164,20 @@ body.multi-mirror50 #mirrorBar { display: flex; }
   opacity: 0; transition: opacity .22s ease, transform .25s cubic-bezier(.25,1.6,.45,1);
 }
 #battleAlert.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+
+#melonCutin {
+  position: absolute; top: 38%; left: 50%;
+  transform: translate(-50%, -50%) scale(.75);
+  background: linear-gradient(135deg, #fff9d2, #d8f8c4);
+  border: 3px solid #4ea83b;
+  color: #1c6b1c;
+  font-size: 13.5px; font-weight: 900; text-align: center;
+  padding: 10px 16px; border-radius: 18px;
+  box-shadow: 0 6px 22px rgba(45, 130, 35, .36), inset 0 2px 0 #fff;
+  width: 90%; max-width: 310px; pointer-events: none; z-index: 9;
+  opacity: 0; transition: opacity .28s ease, transform .35s cubic-bezier(.2,1.6,.4,1);
+}
+#melonCutin.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 
 #spectateBanner {
   display: none; position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
@@ -313,6 +337,52 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 .bigbtn:disabled:active { transform: none; }
 .bigbtn.compact { margin-top: 12px; font-size: 17px; padding: 9px 32px; }
 .bigbtn:not(:disabled):active { transform: translateY(3px); box-shadow: 0 2px 0 #b44a17; }
+
+/* ===== 1人プレイ モード選択モーダル ===== */
+.solo-card { padding: 18px 16px 16px; text-align: left; }
+.solo-card h2 { text-align: center; font-size: 19px; color: #d9482b; margin-bottom: 10px; }
+.solo-list { display: flex; flex-direction: column; gap: 8px; }
+.solo-opt, .solo-opt-box {
+  width: 100%; text-align: left; font: inherit;
+  background: #fff4df; border: 2px solid #d5ab78; border-radius: 16px;
+  padding: 10px 12px; color: #6b3f1d;
+  box-shadow: 0 3px 0 #c29159;
+}
+.solo-opt { cursor: pointer; touch-action: manipulation; }
+.solo-opt:active { transform: translateY(2px); box-shadow: 0 1px 0 #c29159; }
+.solo-opt.normal { background: linear-gradient(180deg, #fff6e4, #ffebd0); border-color: #e09148; }
+.solo-opt.timelimit { background: linear-gradient(180deg, #fff3e4, #ffe4cc); border-color: #e27d42; }
+.solo-opt-box { background: linear-gradient(180deg, #f2fbf2, #e4f6e5); border-color: #5ea864; box-shadow: 0 3px 0 #428247; }
+.so-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.so-title { font-size: 15px; font-weight: 900; color: #6b3f1d; white-space: nowrap; }
+.so-best {
+  font-size: 10.5px; font-weight: 800; color: #9c6228;
+  background: rgba(255,255,255,.78); border: 1px solid #d8b58a; border-radius: 999px;
+  padding: 1px 7px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.so-best b { color: #e2682a; font-size: 12px; }
+.so-desc { font-size: 11px; font-weight: 700; color: #87582e; line-height: 1.35; }
+.seed-toggle { display: flex; gap: 6px; margin: 8px 0 7px; }
+.seed-btn {
+  flex: 1; font: inherit; font-size: 11.5px; font-weight: 900;
+  padding: 6px 6px; border-radius: 10px; border: 2px solid #96c79a;
+  background: #fff; color: #2b6b33; cursor: pointer; touch-action: manipulation; white-space: nowrap;
+}
+.seed-btn small { font-size: 9.5px; font-weight: 800; opacity: .88; }
+.seed-btn.active { background: #2e9a45; border-color: #1f7432; color: #fff; box-shadow: 0 2px 0 #1a5c28; }
+.bigbtn.solo-go-btn {
+  margin-top: 0; width: 100%; font-size: 14.5px; padding: 8px 12px;
+  box-shadow: 0 3px 0 #1e6e30;
+}
+.bigbtn.solo-go-btn.green { background: linear-gradient(#4ec565, #2b9a44); }
+.bigbtn.solo-go-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #1e6e30; }
+.solo-back { margin-top: 10px; }
+
+.over-mode-badge {
+  display: inline-block; font-size: 11.5px; font-weight: 900;
+  color: #8c5222; background: #fff0cf; border: 1.5px solid #d5ab78;
+  padding: 2px 10px; border-radius: 999px; margin-bottom: 8px;
+}
 
 /* ===== 役割選択 & ロビー画面 ===== */
 .role-card { padding: 20px 18px 18px; }
@@ -483,6 +553,16 @@ h2 small { font-size: 13px; color: #a0683a; font-weight: 800; margin-left: 4px; 
 }
 .tab-panel { display: none; min-height: 0; }
 .tab-panel.active { display: block; }
+.rank-mode-tabs { display: flex; gap: 5px; margin-bottom: 8px; }
+.rmode-tab {
+  flex: 1; font: inherit; font-size: 12px; font-weight: 900;
+  padding: 6px 4px; border-radius: 10px; border: 2px solid #d5ab78;
+  background: #fff4df; color: #8c5222; cursor: pointer; touch-action: manipulation; white-space: nowrap;
+}
+.rmode-tab.active {
+  background: #2f9e44; border-color: #1f7432; color: #fff;
+  box-shadow: 0 2px 0 #195d28;
+}
 .list-meta {
   font-size: 11px; font-weight: 800; color: #9c6b3e;
   text-align: right; margin: 0 2px 5px;

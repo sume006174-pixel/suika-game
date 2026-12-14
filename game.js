@@ -341,12 +341,47 @@ const Audio = {
   setSe(on) { this.seOn = on; try { localStorage.setItem('suika_se', on ? '1' : '0'); } catch (_) {} },
 };
 
-// ===== スコアランキング（オンライン共有 & ローカルフォールバック・TOP 100） =====
+// ===== モード別スコアランキング（オンライン共有 & ローカルフォールバック・TOP 100） =====
 const MAX_RANK = 100;
-let lastRankEntryId = null;
-let remoteRanking = null;
-let remoteRankingTotal = null;
-let rankingMode = 'local'; // 'online' | 'loading' | 'local'
+const SEED_MODE_KEY = 'suika_100balls_seedmode';
+const SOLO_MODES = {
+  normal: {
+    key: 'normal',
+    name: '🍉 ノーマル',
+    short: 'ノーマル',
+    pill: '🍉 ノーマル',
+    rankKey: RANK_KEY,
+    bestKey: 'suika_best',
+  },
+  '100balls': {
+    key: '100balls',
+    name: '🎯 100球チャレンジ',
+    short: '100球',
+    pill: '🎯 100球',
+    rankKey: 'suika_ranking_100balls',
+    bestKey: 'suika_best_100balls',
+  },
+  timelimit: {
+    key: 'timelimit',
+    name: '⏱️ タイムリミット（3分）',
+    short: '3分',
+    pill: '⏱️ 3分',
+    rankKey: 'suika_ranking_timelimit',
+    bestKey: 'suika_best_timelimit',
+  },
+};
+
+function normalizeRankMode(m) {
+  if (m === '100balls') return '100balls';
+  if (m === 'timelimit') return 'timelimit';
+  return 'normal';
+}
+
+let activeRankMode = 'normal'; // ランキングモーダルで表示中のモードタブ
+const lastRankEntryIds = { normal: null, '100balls': null, timelimit: null };
+const remoteRankings = { normal: null, '100balls': null, timelimit: null };
+const remoteRankingTotals = { normal: null, '100balls': null, timelimit: null };
+const rankingModes = { normal: 'local', '100balls': 'local', timelimit: 'local' }; // 'online' | 'loading' | 'local'
 
 function hasRemoteApi() {
   return typeof RANKING_API_URL === 'string' && /^https?:\/\//i.test(RANKING_API_URL.trim());
@@ -401,9 +436,10 @@ function normalizeRankingList(arr) {
     .slice(0, MAX_RANK);
 }
 
-function loadLocalRanking() {
+function loadLocalRanking(mode = 'normal') {
+  const m = normalizeRankMode(mode);
   try {
-    const raw = localStorage.getItem(RANK_KEY);
+    const raw = localStorage.getItem(SOLO_MODES[m].rankKey);
     if (!raw) return [];
     return normalizeRankingList(JSON.parse(raw));
   } catch (_) {
@@ -411,16 +447,31 @@ function loadLocalRanking() {
   }
 }
 
-function loadRanking() {
-  return remoteRanking !== null ? remoteRanking : loadLocalRanking();
+function loadRanking(mode = activeRankMode) {
+  const m = normalizeRankMode(mode);
+  return remoteRankings[m] !== null ? remoteRankings[m] : loadLocalRanking(m);
 }
 
-function saveLocalEntry(entry) {
-  const list = loadLocalRanking();
+function loadBestForMode(mode = 'normal') {
+  const m = normalizeRankMode(mode);
+  const topLocal = loadLocalRanking(m)[0];
+  let saved = 0;
+  try { saved = +(localStorage.getItem(SOLO_MODES[m].bestKey) || 0); } catch (_) {}
+  return Math.max(Number.isFinite(saved) ? saved : 0, topLocal ? topLocal.score : 0);
+}
+
+function saveBestForMode(mode, val) {
+  const m = normalizeRankMode(mode);
+  try { localStorage.setItem(SOLO_MODES[m].bestKey, String(Math.max(0, Math.floor(val)))); } catch (_) {}
+}
+
+function saveLocalEntry(entry, mode = 'normal') {
+  const m = normalizeRankMode(mode);
+  const list = loadLocalRanking(m);
   list.push(entry);
   list.sort((a, b) => b.score - a.score);
   const topList = list.slice(0, MAX_RANK);
-  try { localStorage.setItem(RANK_KEY, JSON.stringify(topList)); } catch (_) {}
+  try { localStorage.setItem(SOLO_MODES[m].rankKey, JSON.stringify(topList)); } catch (_) {}
   const idx = topList.findIndex(x => x.id === entry.id);
   return idx !== -1 ? idx + 1 : 0;
 }
@@ -433,18 +484,19 @@ function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
     .finally(() => clearTimeout(tid));
 }
 
-async function fetchSharedRanking() {
+async function fetchSharedRanking(mode = activeRankMode) {
+  const m = normalizeRankMode(mode);
   if (!hasRemoteApi()) {
-    rankingMode = 'local';
-    updateRankBadge();
-    return loadLocalRanking();
+    rankingModes[m] = 'local';
+    if (m === activeRankMode) updateRankBadge();
+    return loadLocalRanking(m);
   }
-  rankingMode = 'loading';
-  updateRankBadge();
+  rankingModes[m] = 'loading';
+  if (m === activeRankMode) updateRankBadge();
   try {
     const base = RANKING_API_URL.trim();
     const sep = base.includes('?') ? '&' : '?';
-    const res = await fetchWithTimeout(`${base}${sep}t=${Date.now()}`, {
+    const res = await fetchWithTimeout(`${base}${sep}mode=${encodeURIComponent(m)}&t=${Date.now()}`, {
       method: 'GET',
       mode: 'cors',
       redirect: 'follow',
@@ -456,37 +508,41 @@ async function fetchSharedRanking() {
       ? data
       : (data && Array.isArray(data.top100) ? data.top100 : (data && Array.isArray(data.top10) ? data.top10 : null));
     if (!rawList) throw new Error('Invalid payload');
-    remoteRanking = normalizeRankingList(rawList);
-    remoteRankingTotal = (data && typeof data.total === 'number' && data.total >= remoteRanking.length) ? Math.floor(data.total) : remoteRanking.length;
-    rankingMode = 'online';
-    updateRankBadge();
-    return remoteRanking;
+    remoteRankings[m] = normalizeRankingList(rawList);
+    remoteRankingTotals[m] = (data && typeof data.total === 'number' && data.total >= remoteRankings[m].length)
+      ? Math.floor(data.total)
+      : remoteRankings[m].length;
+    rankingModes[m] = 'online';
+    if (m === activeRankMode) updateRankBadge();
+    return remoteRankings[m];
   } catch (_) {
     // 通信エラー・オフライン時はローカルランキングへ自動フォールバック
-    remoteRanking = null;
-    remoteRankingTotal = null;
-    rankingMode = 'local';
-    updateRankBadge();
-    return loadLocalRanking();
+    remoteRankings[m] = null;
+    remoteRankingTotals[m] = null;
+    rankingModes[m] = 'local';
+    if (m === activeRankMode) updateRankBadge();
+    return loadLocalRanking(m);
   }
 }
 
-async function submitScoreToRanking(sc) {
-  lastRankEntryId = null;
-  if (!(sc > 0)) return { rank: 0, online: false };
+async function submitScoreToRanking(sc, mode = 'normal') {
+  const m = normalizeRankMode(mode);
+  lastRankEntryIds[m] = null;
+  if (!(sc > 0)) return { rank: 0, online: false, mode: m };
   const entry = {
     id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
     name: getNickname(),
     score: Math.floor(sc),
     date: formatDate(new Date()),
+    mode: m,
   };
-  const localRank = saveLocalEntry(entry);
-  if (localRank > 0) lastRankEntryId = entry.id;
+  const localRank = saveLocalEntry(entry, m);
+  if (localRank > 0) lastRankEntryIds[m] = entry.id;
 
   if (!hasRemoteApi()) {
-    rankingMode = 'local';
-    updateRankBadge();
-    return { rank: localRank, online: false };
+    rankingModes[m] = 'local';
+    if (m === activeRankMode) updateRankBadge();
+    return { rank: localRank, online: false, mode: m };
   }
 
   try {
@@ -502,21 +558,24 @@ async function submitScoreToRanking(sc) {
     const data = await res.json();
     const resList = data && Array.isArray(data.top100) ? data.top100 : (data && Array.isArray(data.top10) ? data.top10 : null);
     if (resList) {
-      remoteRanking = normalizeRankingList(resList);
-      remoteRankingTotal = (data && typeof data.total === 'number' && data.total >= remoteRanking.length) ? Math.floor(data.total) : remoteRanking.length;
-      rankingMode = 'online';
-      updateRankBadge();
-      const idx = remoteRanking.findIndex(x => x.id === entry.id);
+      remoteRankings[m] = normalizeRankingList(resList);
+      remoteRankingTotals[m] = (data && typeof data.total === 'number' && data.total >= remoteRankings[m].length)
+        ? Math.floor(data.total)
+        : remoteRankings[m].length;
+      rankingModes[m] = 'online';
+      if (m === activeRankMode) updateRankBadge();
+      const idx = remoteRankings[m].findIndex(x => x.id === entry.id);
       const sharedRank = idx !== -1 ? idx + 1 : (typeof data.rank === 'number' && data.rank >= 1 && data.rank <= MAX_RANK ? data.rank : 0);
-      lastRankEntryId = sharedRank > 0 ? entry.id : null;
-      return { rank: sharedRank, online: true };
+      lastRankEntryIds[m] = sharedRank > 0 ? entry.id : null;
+      return { rank: sharedRank, online: true, mode: m };
     }
     throw new Error('Invalid response');
   } catch (_) {
-    remoteRanking = null;
-    rankingMode = 'local';
-    updateRankBadge();
-    return { rank: localRank, online: false };
+    remoteRankings[m] = null;
+    remoteRankingTotals[m] = null;
+    rankingModes[m] = 'local';
+    if (m === activeRankMode) updateRankBadge();
+    return { rank: localRank, online: false, mode: m };
   }
 }
 
@@ -697,7 +756,7 @@ function drawNext() {
   const c = $('next'), g = c.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
   if (nextLvl == null) {
-    if (gameMode === 'multi' && multiRule === 'mirror50') {
+    if (is100BallsActive()) {
       g.fillStyle = '#b48a62';
       g.font = '900 22px system-ui, sans-serif';
       g.textAlign = 'center';
@@ -760,18 +819,23 @@ function makeFruit(l, x, y, bornTime, dropped, popStart = -1) {
 }
 
 // ===== ゲーム状態 =====
-const initialTop = loadRanking()[0];
 let score = 0;
-let best = Math.max(+(localStorage.getItem('suika_best') || 0), initialTop ? initialTop.score : 0);
+let best = loadBestForMode('normal');
 let startBest = best;
 let cooldownUntil = 0, aimX = VIEW_W / 2, aiming = false;
 let running = false, over = false, rankOpen = false, giveupOpen = false, victoryPromptOpen = false, homeConfirmOpen = false, overTimer = 0, danger = false;
 let mergeQueue = [], particles = [], rings = [], popups = [];
 let physicsNow = performance.now();
 
-// ===== 対戦モード状態 =====
+// ===== 1人プレイ & 対戦モード状態 =====
 const TIMELIMIT_MS = 180000; // 3分間（180秒）
 let gameMode = 'solo';       // 'solo' | 'multi'
+let soloMode = 'normal';     // 'normal' | '100balls' | 'timelimit'
+let soloBallsSeedMode = (function () {
+  try { return localStorage.getItem(SEED_MODE_KEY) === 'daily' ? 'daily' : 'random'; } catch (_) { return 'random'; }
+})();
+let soloMelonCelebrated = false;
+let melonCutinTimer = null;
 let multiRule = 'mirror50';  // 'mirror50' | 'timelimit' | 'attack'
 let multiSeed = 1;
 let mirrorQueue = [];
@@ -791,6 +855,36 @@ let attackVictoryWon = false;
 let battleAlertTimer = null;
 
 const randLvl = () => Math.floor(Math.random() * 5);
+
+function is100BallsActive() {
+  return (gameMode === 'multi' && multiRule === 'mirror50') || (gameMode === 'solo' && soloMode === '100balls');
+}
+
+function isTimeLimitActive() {
+  return (gameMode === 'multi' && multiRule === 'timelimit') || (gameMode === 'solo' && soloMode === 'timelimit');
+}
+
+function getDropCooldown() {
+  return (gameMode === 'multi' || (gameMode === 'solo' && soloMode === 'timelimit')) ? MULTI_COOLDOWN : COOLDOWN;
+}
+
+// 日本時間（JST）の日付文字列（YYYY-MM-DD）を取得
+function getJstDateString(d = new Date()) {
+  const jst = new Date(d.getTime() + 9 * 60 * 60 * 1000);
+  const y = jst.getUTCFullYear();
+  const m = String(jst.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(jst.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function hashStringToSeed(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h % 2147483646) + 1;
+}
 
 // シード付き決定的擬似乱数（Mulberry32）：全端末で1球目〜100球目まで完全に同一のツモ順を生成
 function createSeededRng(seed) {
@@ -817,6 +911,33 @@ function updateMirrorBarUI() {
   if (rem) rem.textContent = String(Math.max(0, mirrorDropsLeft));
   const box = $('mirrorBallsBox');
   if (box) box.classList.toggle('low', mirrorDropsLeft <= 10);
+  const pill = $('mirrorTargetPill');
+  if (pill) {
+    if (gameMode === 'multi') {
+      pill.innerHTML = '目標：<b>🍈メロン</b>';
+    } else if (soloMelonCelebrated) {
+      pill.innerHTML = '<b>🍈 メロン達成！</b>';
+    } else if (soloBallsSeedMode === 'daily') {
+      const mmdd = getJstDateString().slice(5).replace('-', '/');
+      pill.innerHTML = `📅 今日のツモ <b>${mmdd}</b>`;
+    } else {
+      pill.innerHTML = '🎲 <b>ランダムツモ</b>';
+    }
+  }
+}
+
+function showMelonCutin() {
+  const el = $('melonCutin');
+  if (!el) return;
+  el.classList.add('show');
+  if (melonCutinTimer) clearTimeout(melonCutinTimer);
+  melonCutinTimer = setTimeout(() => { el.classList.remove('show'); }, 3200);
+}
+function hideMelonCutin() {
+  const el = $('melonCutin');
+  if (!el) return;
+  if (melonCutinTimer) { clearTimeout(melonCutinTimer); melonCutinTimer = null; }
+  el.classList.remove('show');
 }
 
 function getAutoDropDuration() {
@@ -946,7 +1067,7 @@ function setScore(v) {
   score = v; $('score').textContent = score;
   if (gameMode === 'solo' && score > best) {
     best = score;
-    try { localStorage.setItem('suika_best', best); } catch (_) {}
+    saveBestForMode(soloMode, best);
   }
   $('best').textContent = best;
 }
@@ -958,10 +1079,15 @@ function syncGiveupBtn() {
 
 function applyModeClasses() {
   const isMulti = gameMode === 'multi';
+  const isSolo = !isMulti;
   document.body.classList.toggle('multi-active', isMulti);
   document.body.classList.toggle('multi-mirror50', isMulti && multiRule === 'mirror50');
   document.body.classList.toggle('multi-timelimit', isMulti && multiRule === 'timelimit');
   document.body.classList.toggle('multi-attack', isMulti && multiRule === 'attack');
+  document.body.classList.toggle('solo-100balls', isSolo && soloMode === '100balls');
+  document.body.classList.toggle('solo-timelimit', isSolo && soloMode === 'timelimit');
+  const pill = $('soloModePill');
+  if (pill) pill.textContent = SOLO_MODES[soloMode] ? SOLO_MODES[soloMode].pill : '🍉 ノーマル';
   const tag = $('battleRuleTag');
   if (tag && window.SuikaMulti) {
     tag.textContent = isMulti && SuikaMulti.RULES[multiRule] ? SuikaMulti.RULES[multiRule].name : '';
@@ -975,22 +1101,34 @@ function reset() {
   Composite.allBodies(world).filter(b => b.label === 'fruit').forEach(b => Composite.remove(world, b));
   particles = []; rings = []; popups = []; mergeQueue = [];
   aiming = false;
-  lastRankEntryId = null;
+  if (gameMode === 'solo') {
+    best = loadBestForMode(soloMode);
+    lastRankEntryIds[soloMode] = null;
+  } else {
+    lastRankEntryIds.normal = null;
+  }
   multiTimeLeft = TIMELIMIT_MS;
   attackMerges = 0;
   attackStock = [];
   attackVictoryWon = false;
+  soloMelonCelebrated = false;
   victoryPromptOpen = false;
   mirrorSettling = false;
   mirrorSettleIdle = 0;
   mirrorSettleTotal = 0;
   hideBattleAlert();
+  hideMelonCutin();
   if ($('spectateBanner')) $('spectateBanner').classList.remove('show');
   if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
   if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
   setScore(0); over = false; overTimer = 0; danger = false;
-  if (gameMode === 'multi' && multiRule === 'mirror50') {
-    mirrorQueue = buildMirrorQueue(multiSeed);
+  if (is100BallsActive()) {
+    const seed = gameMode === 'multi'
+      ? multiSeed
+      : (soloBallsSeedMode === 'daily'
+        ? hashStringToSeed(getJstDateString())
+        : (Math.floor(Math.random() * 2147483646) + 1));
+    mirrorQueue = buildMirrorQueue(seed);
     mirrorDropsLeft = MIRROR_BALLS;
     curLvl = mirrorQueue[0];
     nextLvl = mirrorQueue[1];
@@ -1077,11 +1215,19 @@ function processMerges(now) {
     popups.push({ x, y: y - nr * .3, text: '+' + FRUITS[nl].score, t: 0 });
     Audio.pop(nl);
     onAttackMerge(nl);
-    if (gameMode === 'multi' && multiRule === 'mirror50' && !over) {
+    if (is100BallsActive() && !over) {
       if (mirrorSettling) mirrorSettleIdle = 0;
       if (nl >= MELON_LEVEL) {
-        triggerMirrorMelonWin();
-        return;
+        if (gameMode === 'multi' && multiRule === 'mirror50') {
+          triggerMirrorMelonWin();
+          return;
+        } else if (gameMode === 'solo' && soloMode === '100balls' && !soloMelonCelebrated) {
+          soloMelonCelebrated = true;
+          Audio.win();
+          burst(x, y, nl, true);
+          updateMirrorBarUI();
+          showMelonCutin();
+        }
       }
     }
   }
@@ -1187,13 +1333,13 @@ window.addEventListener('contextmenu', e => e.preventDefault());
 function drop() {
   const now = performance.now();
   if (!running || over || rankOpen || giveupOpen || countdownActive || victoryPromptOpen || homeConfirmOpen || curLvl == null || now < cooldownUntil) return;
-  if (gameMode === 'multi' && multiRule === 'mirror50' && mirrorDropsLeft <= 0) return;
+  if (is100BallsActive() && mirrorDropsLeft <= 0) return;
   clampAim();
   makeFruit(curLvl, aimX, CLOUD_Y + 22 + FRUITS[curLvl].r, now, true, -1);
   Audio.drop();
   curLvl = null;
-  cooldownUntil = now + (gameMode === 'multi' ? MULTI_COOLDOWN : COOLDOWN);
-  if (gameMode === 'multi' && multiRule === 'mirror50') {
+  cooldownUntil = now + getDropCooldown();
+  if (is100BallsActive()) {
     mirrorDropsLeft = Math.max(0, mirrorDropsLeft - 1);
     updateMirrorBarUI();
     if (mirrorDropsLeft === 0) {
@@ -1245,10 +1391,11 @@ function initNicknameInputs() {
 function updateRankBadge() {
   const b = $('rankModeBadge');
   if (!b) return;
-  if (rankingMode === 'online') {
+  const st = rankingModes[activeRankMode] || 'local';
+  if (st === 'online') {
     b.textContent = '🌐 共有TOP100';
     b.classList.add('online');
-  } else if (rankingMode === 'loading') {
+  } else if (st === 'loading') {
     b.textContent = '更新中...';
     b.classList.remove('online');
   } else {
@@ -1261,17 +1408,24 @@ function renderRanking() {
   const ul = $('rankList');
   if (!ul) return;
   ul.innerHTML = '';
+  const m = normalizeRankMode(activeRankMode);
+  document.querySelectorAll('#rankModeTabs .rmode-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.rmode === m);
+  });
   updateRankBadge();
-  const list = loadRanking();
-  const totalCount = remoteRanking !== null && remoteRankingTotal !== null ? Math.max(remoteRankingTotal, list.length) : list.length;
+  const list = loadRanking(m);
+  const totalCount = remoteRankings[m] !== null && remoteRankingTotals[m] !== null
+    ? Math.max(remoteRankingTotals[m], list.length)
+    : list.length;
   const meta = $('rankCountMeta');
-  if (meta) meta.textContent = `全${totalCount}件中 ${MAX_RANK}位まで表示`;
+  if (meta) meta.textContent = `${SOLO_MODES[m].name}：全${totalCount}件中 ${MAX_RANK}位まで表示`;
   const medals = ['🥇', '🥈', '🥉'];
   const displayCount = Math.min(MAX_RANK, Math.max(10, list.length));
+  const curId = lastRankEntryIds[m];
   for (let i = 0; i < displayCount; i++) {
     const item = list[i];
     const li = document.createElement('li');
-    li.className = 'rank-row' + (i < 3 ? ' top' + (i + 1) : '') + (!item ? ' empty' : '') + (item && item.id && item.id === lastRankEntryId ? ' current' : '');
+    li.className = 'rank-row' + (i < 3 ? ' top' + (i + 1) : '') + (!item ? ' empty' : '') + (item && item.id && item.id === curId ? ' current' : '');
 
     const pos = document.createElement('span');
     pos.className = 'rank-pos' + (i >= 3 ? ' no-medal' : '');
@@ -1288,7 +1442,7 @@ function renderRanking() {
     li.appendChild(pos);
     li.appendChild(nm);
 
-    if (item && item.id && item.id === lastRankEntryId) {
+    if (item && item.id && item.id === curId) {
       const badge = document.createElement('span');
       badge.className = 'rank-new';
       badge.textContent = 'NEW';
@@ -1303,6 +1457,17 @@ function renderRanking() {
     li.appendChild(dt);
 
     ul.appendChild(li);
+  }
+}
+
+function setRankMode(mode) {
+  activeRankMode = normalizeRankMode(mode);
+  renderRanking();
+  if (hasRemoteApi()) {
+    const targetMode = activeRankMode;
+    fetchSharedRanking(targetMode).then(() => {
+      if (rankOpen && activeModalTab === 'score' && activeRankMode === targetMode) renderRanking();
+    });
   }
 }
 
@@ -1412,18 +1577,24 @@ function setModalTab(tab) {
   if ($('panelScore')) $('panelScore').classList.toggle('active', isScore);
   if ($('panelMatch')) $('panelMatch').classList.toggle('active', !isScore);
   if (isScore) {
+    const targetMode = activeRankMode;
     renderRanking();
-    if (hasRemoteApi()) fetchSharedRanking().then(() => { if (rankOpen && activeModalTab === 'score') renderRanking(); });
+    if (hasRemoteApi()) {
+      fetchSharedRanking(targetMode).then(() => {
+        if (rankOpen && activeModalTab === 'score' && activeRankMode === targetMode) renderRanking();
+      });
+    }
   } else {
     renderMatchHistory();
     if (hasRemoteApi()) fetchSharedMatches().then(() => { if (rankOpen && activeModalTab === 'match') renderMatchHistory(); });
   }
 }
 
-function openRanking(defaultTab = 'score') {
+function openRanking(defaultTab = 'score', defaultMode = null) {
   Audio.unlock();
   aiming = false;
   rankOpen = true;
+  if (defaultMode) activeRankMode = normalizeRankMode(defaultMode);
   $('rankOverlay').classList.add('show');
   setModalTab(defaultTab);
 }
@@ -1754,16 +1925,20 @@ function showBattleResult({ matchId, rule, ruleInfo, standings, myId, isHost, fi
 
   const safeMatchId = matchId || ('m_' + Date.now().toString(36));
 
-  // 対戦終了時：各自の確定最終スコアをTOP 100ランキングへ確実に反映（matchId単位で二重送信防止）
+  // 対戦終了時：各自の確定最終スコアを対応モードのTOP 100ランキングへ確実に反映（matchId単位で二重送信防止）
   const myEntry = (standings || []).find(s => s.id === myId);
   if (myEntry && myEntry.score > 0 && !submittedScoreMatchIds.has(safeMatchId)) {
     submittedScoreMatchIds.add(safeMatchId);
-    if (myEntry.score > best) {
-      best = myEntry.score;
-      try { localStorage.setItem('suika_best', best); } catch (_) {}
-      $('best').textContent = best;
+    const battleRankMode = rule === 'mirror50' ? '100balls' : (rule === 'timelimit' ? 'timelimit' : 'normal');
+    const prevBest = loadBestForMode(battleRankMode);
+    if (myEntry.score > prevBest) {
+      saveBestForMode(battleRankMode, myEntry.score);
+      if (battleRankMode === soloMode) {
+        best = myEntry.score;
+        $('best').textContent = best;
+      }
     }
-    submitScoreToRanking(myEntry.score);
+    submitScoreToRanking(myEntry.score, battleRankMode);
   }
 
   // 対戦戦歴を保存（matchId重複チェック付き：全端末localStorage保存＋ホストから1回だけGASへPOST）
@@ -1798,6 +1973,7 @@ function returnToTitle() {
   closeGiveup();
   closeHomeConfirm();
   hideWaitingOverlay();
+  hideMelonCutin();
   victoryPromptOpen = false;
   attackVictoryWon = false;
   if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
@@ -1806,6 +1982,7 @@ function returnToTitle() {
   gameMode = 'solo';
   running = false;
   over = false;
+  if ($('soloOverlay')) $('soloOverlay').classList.remove('show');
   $('roleOverlay').classList.remove('show');
   $('lobbyOverlay').classList.remove('show');
   $('resultOverlay').classList.remove('show');
@@ -1852,6 +2029,7 @@ if (window.SuikaMulti) {
       hideWaitingOverlay();
       if ($('victoryOverlay')) $('victoryOverlay').classList.remove('show');
       if ($('victoryBanner')) $('victoryBanner').classList.remove('show');
+      if ($('soloOverlay')) $('soloOverlay').classList.remove('show');
       $('roleOverlay').classList.remove('show');
       $('lobbyOverlay').classList.remove('show');
       $('resultOverlay').classList.remove('show');
@@ -1885,11 +2063,41 @@ btnBgm.onclick = () => { Audio.unlock(); Audio.setBgm(!Audio.bgmOn); syncBtns();
 syncBtns();
 initNicknameInputs();
 
-$('btnRank').onclick = () => openRanking('score');
-$('btnStartRank').onclick = () => { if ($('nickStart')) saveNickname($('nickStart').value); openRanking('score'); };
-$('btnOverRank').onclick = () => openRanking('score');
+function refreshSoloSelectorUI() {
+  if ($('bestSoloNormal')) $('bestSoloNormal').textContent = loadBestForMode('normal').toLocaleString('ja-JP');
+  if ($('bestSolo100')) $('bestSolo100').textContent = loadBestForMode('100balls').toLocaleString('ja-JP');
+  if ($('bestSoloTime')) $('bestSoloTime').textContent = loadBestForMode('timelimit').toLocaleString('ja-JP');
+  const mmdd = getJstDateString().slice(5).replace('-', '/');
+  if ($('dailyDateBadge')) $('dailyDateBadge').textContent = `(${mmdd})`;
+  if ($('btnSeedRandom')) $('btnSeedRandom').classList.toggle('active', soloBallsSeedMode === 'random');
+  if ($('btnSeedDaily')) $('btnSeedDaily').classList.toggle('active', soloBallsSeedMode === 'daily');
+}
+
+function startSoloMode(mode) {
+  if ($('nickStart')) saveNickname($('nickStart').value);
+  if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
+  Audio.unlock();
+  gameMode = 'solo';
+  soloMode = normalizeRankMode(mode);
+  if ($('soloOverlay')) $('soloOverlay').classList.remove('show');
+  $('startOverlay').classList.remove('show');
+  $('overOverlay').classList.remove('show');
+  applyModeClasses();
+  running = true;
+  reset();
+}
+
+$('btnRank').onclick = () => openRanking('score', gameMode === 'solo' ? soloMode : 'normal');
+$('btnStartRank').onclick = () => { if ($('nickStart')) saveNickname($('nickStart').value); openRanking('score', 'normal'); };
+$('btnOverRank').onclick = () => openRanking('score', soloMode);
 $('tabScore').onclick = () => setModalTab('score');
 $('tabMatch').onclick = () => setModalTab('match');
+document.querySelectorAll('#rankModeTabs .rmode-tab').forEach(btn => {
+  btn.onclick = () => {
+    Audio.unlock();
+    setRankMode(btn.dataset.rmode);
+  };
+});
 $('btnRankClose').onclick = closeRanking;
 $('rankOverlay').addEventListener('click', e => { if (e.target === $('rankOverlay')) closeRanking(); });
 
@@ -1902,14 +2110,27 @@ $('btnAttack').onclick = () => { Audio.unlock(); fireAttack(false); };
 
 $('btnStart').onclick = () => {
   if ($('nickStart')) saveNickname($('nickStart').value);
-  if (window.SuikaMulti) SuikaMulti.resetMultiplayerConnection(true);
   Audio.unlock();
-  gameMode = 'solo';
-  applyModeClasses();
+  refreshSoloSelectorUI();
   $('startOverlay').classList.remove('show');
-  running = true;
-  reset();
+  if ($('soloOverlay')) $('soloOverlay').classList.add('show');
 };
+$('btnSoloNormal').onclick = () => startSoloMode('normal');
+$('btnSolo100').onclick = () => startSoloMode('100balls');
+$('btnSoloTime').onclick = () => startSoloMode('timelimit');
+$('btnSeedRandom').onclick = () => {
+  Audio.unlock();
+  soloBallsSeedMode = 'random';
+  try { localStorage.setItem(SEED_MODE_KEY, 'random'); } catch (_) {}
+  refreshSoloSelectorUI();
+};
+$('btnSeedDaily').onclick = () => {
+  Audio.unlock();
+  soloBallsSeedMode = 'daily';
+  try { localStorage.setItem(SEED_MODE_KEY, 'daily'); } catch (_) {}
+  refreshSoloSelectorUI();
+};
+$('btnSoloBack').onclick = returnToTitle;
 $('btnMulti').onclick = () => {
   if ($('nickStart')) saveNickname($('nickStart').value);
   Audio.unlock();
@@ -1980,11 +2201,13 @@ $('btnRetry').onclick = () => {
   gameMode = 'solo'; applyModeClasses(); running = true; reset();
 };
 
-function updateRankInBanner(rank) {
+function updateRankInBanner(rank, mode = soloMode) {
   const rankEl = $('rankInMsg');
   if (!rankEl) return;
   if (rank >= 1 && rank <= MAX_RANK) {
-    rankEl.textContent = `🏆 ${rank}位にランクイン！`;
+    const m = normalizeRankMode(mode);
+    const label = m === 'normal' ? '' : `${SOLO_MODES[m].short}ランキング `;
+    rankEl.textContent = `🏆 ${label}${rank}位にランクイン！`;
     rankEl.classList.add('show');
   } else {
     rankEl.textContent = '';
@@ -1996,6 +2219,8 @@ function gameOver(immediate = false, reason = 'gameover') {
   if (over) return;
   over = true;
   aiming = false;
+  mirrorSettling = false;
+  hideMelonCutin();
   syncGiveupBtn();
   renderAttackBar();
   Audio.over();
@@ -2014,14 +2239,35 @@ function gameOver(immediate = false, reason = 'gameover') {
   }
 
   const finalSc = score;
+  const playedMode = normalizeRankMode(soloMode);
+  const titleEl = $('overTitle');
+  if (titleEl) {
+    if (playedMode === '100balls' && (reason === 'balls100' || reason === 'balls50')) {
+      titleEl.textContent = '🎯 100球チャレンジ完了！';
+    } else if (playedMode === 'timelimit' && reason === 'timeup') {
+      titleEl.textContent = '⏱️ タイムアップ！';
+    } else {
+      titleEl.textContent = 'ゲームオーバー';
+    }
+  }
+  const modeBadge = $('overModeBadge');
+  if (modeBadge) {
+    if (playedMode === '100balls') {
+      modeBadge.textContent = soloBallsSeedMode === 'daily'
+        ? `🎯 100球チャレンジ（📅 今日のツモ ${getJstDateString().slice(5).replace('-', '/')}）`
+        : '🎯 100球チャレンジ（🎲 ランダム）';
+    } else {
+      modeBadge.textContent = SOLO_MODES[playedMode].name;
+    }
+  }
   $('finalScore').textContent = finalSc.toLocaleString('ja-JP');
   $('finalBest').textContent = best.toLocaleString('ja-JP');
   $('newRecord').classList.toggle('show', finalSc > startBest && finalSc > 0);
-  updateRankInBanner(0);
+  updateRankInBanner(0, playedMode);
 
-  submitScoreToRanking(finalSc).then(({ rank }) => {
-    updateRankInBanner(rank);
-    if (rankOpen) renderRanking();
+  submitScoreToRanking(finalSc, playedMode).then(({ rank }) => {
+    updateRankInBanner(rank, playedMode);
+    if (rankOpen && activeModalTab === 'score' && activeRankMode === playedMode) renderRanking();
   });
 
   if (immediate) $('overOverlay').classList.add('show');
@@ -2185,8 +2431,8 @@ function render(now, dt) {
   const cxCloud = getCloudX();
   drawCloud(cxCloud, CLOUD_Y, now);
 
-  // タイムリミットモード：雲の近くに虹のゲージ（自動落下タイマー）を描画
-  if (gameMode === 'multi' && multiRule === 'timelimit' && running && !over && !countdownActive && curLvl != null) {
+  // タイムリミットモード（1人用・対戦共通）：雲の近くに虹のゲージ（自動落下タイマー）を描画
+  if (isTimeLimitActive() && running && !over && !countdownActive && curLvl != null) {
     const ratio = Math.max(0, Math.min(1, autoDropLeft / Math.max(1, autoDropLimit)));
     const gw = 66, gh = 8;
     const gx = Math.max(IN_L + 4, Math.min(IN_R - gw - 4, cxCloud - gw / 2));
@@ -2230,7 +2476,7 @@ function loop(now) {
       acc -= STEP;
     }
     if (curLvl == null && now >= cooldownUntil) {
-      if (gameMode === 'multi' && multiRule === 'mirror50') {
+      if (is100BallsActive()) {
         if (mirrorDropsLeft > 0) {
           curLvl = nextLvl;
           nextLvl = mirrorNextIdx < mirrorQueue.length ? mirrorQueue[mirrorNextIdx++] : null;
@@ -2243,29 +2489,33 @@ function loop(now) {
       }
     }
 
-    // ミラー100球：100球目を落としたあと、進化連鎖が落ち着いたら100球完了として確定送信
-    if (gameMode === 'multi' && multiRule === 'mirror50' && mirrorSettling && !over) {
+    // 100球チャレンジ／ミラー100球：100球目を落としたあと、進化連鎖が落ち着いたら確定
+    if (is100BallsActive() && mirrorSettling && !over) {
       mirrorSettleIdle += dt;
       mirrorSettleTotal += dt;
       if (mirrorSettleIdle >= 2000 || mirrorSettleTotal >= 5500) {
         mirrorSettling = false;
-        gameOver(true, 'balls50');
+        gameOver(true, gameMode === 'multi' ? 'balls50' : 'balls100');
       }
     }
 
-    // タイムリミットモード：3分間カウントダウン & 段階加速虹ゲージ自動落下
-    if (gameMode === 'multi' && multiRule === 'timelimit') {
+    // タイムリミットモード（1人用・対戦共通）：3分間カウントダウン & 段階加速虹ゲージ自動落下
+    if (isTimeLimitActive()) {
       multiTimeLeft = Math.max(0, multiTimeLeft - dt);
       updateBattleTimerUI();
       if (multiTimeLeft <= 0) {
-        over = true;
-        aiming = false;
-        syncGiveupBtn();
-        renderAttackBar();
-        Audio.over();
-        if (window.SuikaMulti) {
-          SuikaMulti.reportMyFinish(score, 'timeup');
-          if (SuikaMulti.phase === 'playing') showWaitingOverlay();
+        if (gameMode === 'multi') {
+          over = true;
+          aiming = false;
+          syncGiveupBtn();
+          renderAttackBar();
+          Audio.over();
+          if (window.SuikaMulti) {
+            SuikaMulti.reportMyFinish(score, 'timeup');
+            if (SuikaMulti.phase === 'playing') showWaitingOverlay();
+          }
+        } else {
+          gameOver(true, 'timeup');
         }
       } else if (curLvl != null && now >= cooldownUntil) {
         autoDropLeft -= dt;
@@ -2311,7 +2561,7 @@ syncGiveupBtn();
 resize();
 // 起動時に共有ランキング（RANKING_API_URL設定時）を事前取得
 if (hasRemoteApi()) {
-  fetchSharedRanking().then(() => { if (rankOpen) renderRanking(); });
+  fetchSharedRanking('normal').then(() => { if (rankOpen && activeModalTab === 'score' && activeRankMode === 'normal') renderRanking(); });
 }
 requestAnimationFrame(safeLoop);
 
